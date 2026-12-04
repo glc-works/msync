@@ -20,6 +20,12 @@ import {
   loadProviderConfig,
   saveProviderConfig,
 } from "./store.mjs";
+import {
+  saveCbzForProfile,
+  listCbzForProfile,
+  loadCbzRecord,
+  deleteCbzRecord,
+} from "./cbzStore.mjs";
 
 const VIEW_TITLES = {
   library: "Library",
@@ -310,29 +316,111 @@ function guessImageMime(name) {
   return map[ext] || "image/jpeg";
 }
 
-async function openCbzFile(file) {
+async function openCbzBytes(bytes, fileName, { persist = true } = {}) {
   if (!state.bridge) {
     showToast("Rust WASM is still loading…");
     return;
   }
+  const info = unwrapEnvelope(state.bridge.inspectCbzBytes(bytes));
+  revokeReaderUrls();
+
+  const urls = info.pages.map((entryName) => {
+    const pageBytes = state.bridge.readCbzEntryBytes(bytes, entryName);
+    const blob = new Blob([pageBytes], { type: guessImageMime(entryName) });
+    return URL.createObjectURL(blob);
+  });
+
+  const title = info.meta?.seriesTitle
+    ? `${info.meta.seriesTitle} — ${info.meta.chapterTitle || fileName}`
+    : fileName;
+  loadReaderChapter(title, urls, info.meta || null);
+
+  if (persist) {
+    saveCbzForProfile(getActiveProfile().profileId, {
+      title,
+      fileName,
+      pageCount: urls.length,
+      meta: info.meta || null,
+      bytes,
+    })
+      .then(() => renderOfflineCbzShelf())
+      .catch(() => {});
+  }
+  showToast(`Opened ${fileName} (${urls.length} pages via Rust WASM)`);
+}
+
+async function openCbzFile(file) {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const info = unwrapEnvelope(state.bridge.inspectCbzBytes(bytes));
-    revokeReaderUrls();
-
-    const urls = info.pages.map((entryName) => {
-      const pageBytes = state.bridge.readCbzEntryBytes(bytes, entryName);
-      const blob = new Blob([pageBytes], { type: guessImageMime(entryName) });
-      return URL.createObjectURL(blob);
-    });
-
-    const title = info.meta?.seriesTitle
-      ? `${info.meta.seriesTitle} — ${info.meta.chapterTitle || file.name}`
-      : file.name;
-    loadReaderChapter(title, urls, info.meta || null);
-    showToast(`Opened ${file.name} (${urls.length} pages via Rust WASM)`);
+    await openCbzBytes(bytes, file.name, { persist: true });
   } catch (err) {
     showToast(`CBZ error: ${err.message}`);
+  }
+}
+
+function resetReaderOnProfileSwitch() {
+  revokeReaderUrls();
+  state.reader = {
+    title: "",
+    mode: $("reader-mode")?.value || "webtoon",
+    pageIndex: 0,
+    urls: [],
+    meta: null,
+  };
+  if ($("reader-title")) $("reader-title").textContent = "No chapter loaded";
+  if ($("reader-scrubber")) $("reader-scrubber").hidden = true;
+  if ($("reader-stage")) {
+    $("reader-stage").innerHTML = `
+      <div class="dropzone" id="cbz-dropzone" style="margin:24px; max-width:540px;">
+        <div class="dropzone-title">Drop a .cbz archive or loose chapter images here</div>
+        <div class="dropzone-sub">Parsed 100% locally inside Rust WebAssembly with natural page sorting (<code>2.jpg</code> before <code>10.jpg</code>), <code>ComicInfo.xml</code>, and <code>msync.json</code> metadata support.</div>
+      </div>`;
+  }
+}
+
+async function renderOfflineCbzShelf() {
+  const listEl = $("offline-cbz-list");
+  if (!listEl) return;
+  try {
+    const profileId = getActiveProfile().profileId;
+    const records = await listCbzForProfile(profileId);
+    listEl.innerHTML = "";
+    if (!records.length) {
+      listEl.innerHTML = `<div class="muted" style="font-size:13px;">No offline .cbz chapters cached in this profile yet.</div>`;
+      return;
+    }
+    for (const rec of records) {
+      const mb = (rec.sizeBytes / (1024 * 1024)).toFixed(1);
+      const row = document.createElement("div");
+      row.className = "profile-item";
+      row.innerHTML = `
+        <div>
+          <div style="font-weight:600;">${escapeHtml(rec.title)}</div>
+          <div class="row" style="margin-top:4px; gap:6px;">
+            <span class="tag-badge">${rec.pageCount} pages</span>
+            <span class="tag-badge">${mb} MB</span>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary btn-sm" data-open>Read</button>
+          <button class="btn btn-sm" data-delete>Remove</button>
+        </div>
+      `;
+      row.querySelector("[data-open]").addEventListener("click", async () => {
+        const full = await loadCbzRecord(rec.id);
+        if (full?.bytes) {
+          await openCbzBytes(full.bytes, full.fileName, { persist: false });
+        }
+      });
+      row.querySelector("[data-delete]").addEventListener("click", async () => {
+        await deleteCbzRecord(rec.id);
+        renderOfflineCbzShelf();
+        showToast(`Removed cached "${rec.title}"`);
+      });
+      listEl.appendChild(row);
+    }
+  } catch {
+    listEl.innerHTML = `<div class="muted" style="font-size:13px;">Offline IndexedDB cache unavailable in this browser context.</div>`;
   }
 }
 
@@ -560,10 +648,12 @@ function renderVault() {
 }
 
 function onActiveProfileChanged() {
+  resetReaderOnProfileSwitch();
   renderProfileHeader();
   renderLibrary();
   renderVault();
   hydrateSyncForm();
+  renderOfflineCbzShelf();
 }
 
 function lockToSafeProfile() {
@@ -765,6 +855,72 @@ async function pushSyncSnapshot() {
   }
 }
 
+async function pullSyncPeers() {
+  if (!state.bridge || !state.session) return;
+  const active = getActiveProfile();
+  const cfg = readSyncForm();
+  if (!cfg.baseUrl) {
+    showToast("Enter a WebDAV endpoint URL first.");
+    return;
+  }
+  const e2eSecret = $("sync-e2e-secret").value;
+  const authHeader = cfg.username ? `Basic ${btoa(`${cfg.username}:${cfg.password}`)}` : "";
+  const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: window.fetch.bind(window) });
+  try {
+    const merged = await client.pullAndMergeWebdavPeers({
+      baseUrl: cfg.baseUrl,
+      authHeader,
+      devicesPrefix: state.session.activeSyncDevicesPrefix,
+      localDeviceId: state.deviceId,
+      e2eOptions: e2eSecret ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null,
+    });
+
+    // Merge newly discovered favorite manga into active profile library
+    const existing = getLibrary();
+    const existingIds = new Set(existing.map((w) => w.workId));
+    const nextLibrary = [...existing];
+    let added = 0;
+    for (const mangaState of Object.values(merged.state?.manga || {})) {
+      if (!mangaState.favorite || !mangaState.meta?.title) continue;
+      const workId = mangaState.meta.workId || `msw_sync_${mangaState.manga.source}_${mangaState.manga.url}`;
+      if (existingIds.has(workId)) continue;
+      existingIds.add(workId);
+      nextLibrary.unshift({
+        workId,
+        canonicalTitle: mangaState.meta.title,
+        coverUrl: mangaState.meta.thumbnailUrl || null,
+        author: mangaState.meta.author || null,
+        canonicalTags: mangaState.meta.canonicalTags || [],
+        externalIds: mangaState.meta.externalIds || {},
+        sourceBindings: [{ sourceId: mangaState.manga.source, url: mangaState.manga.url }],
+      });
+      added += 1;
+    }
+    if (added > 0) {
+      setLibrary(nextLibrary);
+      renderLibrary();
+    }
+
+    $("sync-output").textContent = JSON.stringify(
+      {
+        peersSynced: merged.peersSynced,
+        appliedOps: merged.totalApplied,
+        skippedStale: merged.skippedStale,
+        skippedTombstoned: merged.skippedTombstoned,
+        addedToLibrary: added,
+      },
+      null,
+      2,
+    );
+    $("sync-output").hidden = false;
+    showToast(`Merged ${merged.peersSynced.length} peer(s) (+${added} titles)`);
+  } catch (err) {
+    $("sync-output").textContent = `Pull failed: ${err.message}`;
+    $("sync-output").hidden = false;
+    showToast(`Pull failed: ${err.message}`);
+  }
+}
+
 /* ---------- PROVIDERS (SUWAYOMI & KOMGA) ---------- */
 function hydrateProviderForm() {
   const cfg = loadProviderConfig();
@@ -918,15 +1074,15 @@ function bindEvents() {
     else stage.requestFullscreen?.();
   });
 
-  const cbzDrop = $("cbz-dropzone");
-  cbzDrop.addEventListener("dragover", (e) => {
+  const readerStage = $("reader-stage");
+  readerStage.addEventListener("dragover", (e) => {
     e.preventDefault();
-    cbzDrop.classList.add("dragover");
+    $("cbz-dropzone")?.classList.add("dragover");
   });
-  cbzDrop.addEventListener("dragleave", () => cbzDrop.classList.remove("dragover"));
-  cbzDrop.addEventListener("drop", (e) => {
+  readerStage.addEventListener("dragleave", () => $("cbz-dropzone")?.classList.remove("dragover"));
+  readerStage.addEventListener("drop", (e) => {
     e.preventDefault();
-    cbzDrop.classList.remove("dragover");
+    $("cbz-dropzone")?.classList.remove("dragover");
     const files = e.dataTransfer?.files;
     if (!files?.length) return;
     if (files.length === 1 && /\.(cbz|zip)$/i.test(files[0].name)) {
@@ -1111,6 +1267,7 @@ function bindEvents() {
     showToast("Sync settings saved for active profile");
   });
   $("btn-sync-dryrun").addEventListener("click", runSyncDryRun);
+  $("btn-sync-pull").addEventListener("click", pullSyncPeers);
   $("btn-sync-push").addEventListener("click", pushSyncSnapshot);
 }
 

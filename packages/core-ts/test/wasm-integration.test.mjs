@@ -128,3 +128,85 @@ test("Real Rust WASM canonical tag normalization & chapter parsing", () => {
   const ch = unwrapEnvelope(bridge.parseChapterNumber("Vol. 3 Bab 12.5"));
   assert.equal(ch.number, 12.5);
 });
+
+test("Real Rust WASM + MsyncSyncClient: two-way WebDAV PROPFIND pull, .mse1 decrypt, and LWW merge", async () => {
+  const remoteFiles = new Map();
+  const baseUrl = "https://dav.example.com/msync";
+  const prefix = "profiles/prof_secret/devices";
+  const saltHex = "00112233445566778899aabbccddeeff";
+  const secret = "vault-passphrase";
+
+  const mockFetch = async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    if (method === "PUT") {
+      remoteFiles.set(url, init.body);
+      return { ok: true, status: 201 };
+    }
+    if (method === "PROPFIND") {
+      const xml = `<?xml version="1.0" encoding="utf-8"?>
+        <d:multistatus xmlns:d="DAV:">
+          <d:response><d:href>/msync/${prefix}/</d:href></d:response>
+          <d:response><d:href>/msync/${prefix}/android-peer/</d:href></d:response>
+          <d:response><d:href>/msync/${prefix}/web-local/</d:href></d:response>
+        </d:multistatus>`;
+      return { ok: true, status: 207, text: async () => xml };
+    }
+    if (method === "GET") {
+      const data = remoteFiles.get(url);
+      if (!data) return { ok: false, status: 404 };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8")),
+        arrayBuffer: async () => (data instanceof Uint8Array ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : Buffer.from(data)),
+      };
+    }
+    return { ok: false, status: 405 };
+  };
+
+  const client = new MsyncSyncClient({ bridge, httpFetch: mockFetch });
+
+  // Peer Android device pushes an encrypted snapshot
+  await client.pushSingleSnapshot({
+    baseUrl,
+    authHeader: "Basic dGVzdDp0ZXN0",
+    devicesPrefix: prefix,
+    deviceId: "android-peer",
+    deviceName: "Huawei Pura 70",
+    ops: [
+      {
+        opId: "op_android_1",
+        deviceId: "android-peer",
+        seq: 1,
+        timestamp: 1733291000000,
+        type: "MANGA_FAVORITE",
+        manga: { source: 42, url: "/manga/omniscient-reader" },
+        mangaMeta: {
+          title: "Omniscient Reader",
+          status: 1,
+          workId: "msw_orv",
+          canonicalTags: ["action", "fantasy"],
+        },
+        favorite: true,
+        favoriteAtMs: 1733291000000,
+      },
+    ],
+    headSeq: 1,
+    e2eOptions: { secret, saltHex },
+    nowMs: 1733291000000,
+  });
+
+  // Local Web client pulls & merges from remote peers
+  const merged = await client.pullAndMergeWebdavPeers({
+    baseUrl,
+    authHeader: "Basic dGVzdDp0ZXN0",
+    devicesPrefix: prefix,
+    localDeviceId: "web-local",
+    e2eOptions: { secret, saltHex },
+  });
+
+  assert.equal(merged.peersSynced.length, 1);
+  assert.equal(merged.peersSynced[0].deviceId, "android-peer");
+  assert.equal(merged.totalApplied, 1);
+  assert.equal(merged.ops[0].mangaMeta.title, "Omniscient Reader");
+});

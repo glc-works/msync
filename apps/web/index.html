@@ -134,6 +134,16 @@
             <input type="range" id="reader-range" min="0" max="0" value="0" />
             <span class="tag-badge" id="reader-meta-badge" hidden></span>
           </div>
+
+          <div class="panel stack" style="margin-top:20px;">
+            <div class="row-between">
+              <div>
+                <h2 style="font-size:18px;">Saved Offline Chapters (Profile-Isolated IndexedDB)</h2>
+                <p class="muted" style="margin-bottom:0;">Dropped <code>.cbz</code> files are cached locally inside the active profile's IndexedDB vault so they stay readable offline without leaking across profiles.</p>
+              </div>
+            </div>
+            <div class="profile-list" id="offline-cbz-list"></div>
+          </div>
         </section>
 
         <!-- VIEW 3: MIGRATION HUB (.tachibk) + CANON NORMALIZER LAB -->
@@ -268,6 +278,7 @@
               <div class="row">
                 <button class="btn" id="btn-sync-save">Save Settings</button>
                 <button class="btn" id="btn-sync-dryrun">Dry-Run Encrypt &amp; Sign</button>
+                <button class="btn" id="btn-sync-pull">Pull &amp; Merge Peers</button>
                 <button class="btn btn-primary" id="btn-sync-push">Push Snapshot Now</button>
               </div>
               <pre class="code-box" id="sync-output" hidden></pre>
