@@ -191,6 +191,19 @@
                 <input class="input" id="input-norm-chapter" value="Vol. 3 Bab 12.5" placeholder="Type chapter name…" />
               </div>
               <pre class="code-box" id="out-norm-chapter">Waiting for WASM…</pre>
+
+              <div style="border-top:1px solid var(--border); padding-top:14px; margin-top:4px;" class="stack">
+                <div>
+                  <h3 style="margin:0 0 4px; font-size:15px;">Offline Curated Anchor Catalog (Layer 2)</h3>
+                  <p class="muted" style="margin:0; font-size:12.5px;">Enrich your active profile's library with AniList/MAL/MU IDs, origin format, and canonical tags 100% locally — your reading history never leaves the device, and <code>USER_OVERRIDE</code> edits are never overwritten.</p>
+                </div>
+                <div class="row" style="gap:8px;">
+                  <button class="btn btn-primary btn-sm" id="btn-enrich-builtin-catalog">Enrich from Built-in Snapshot</button>
+                  <label class="btn btn-sm" for="input-custom-catalog">Load Custom Snapshot (.json)</label>
+                  <input id="input-custom-catalog" type="file" accept=".json,application/json" hidden />
+                </div>
+                <div id="catalog-enrich-status" class="muted" style="font-size:12.5px;" hidden></div>
+              </div>
             </div>
           </div>
         </section>

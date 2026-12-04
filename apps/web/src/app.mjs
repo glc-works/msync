@@ -283,18 +283,88 @@ function toCanonicalWorkPayload(w) {
     workId: String(w.workId),
     titles: {
       canonical: String(w.canonicalTitle || ""),
-      localized: {},
-      alt: [],
+      localized: w.localizedTitles || {},
+      alt: Array.isArray(w.altTitles) ? w.altTitles : [],
     },
     properties: {
+      ...(w.originFormat ? { originFormat: w.originFormat } : {}),
+      ...(w.originalLanguage ? { originalLanguage: w.originalLanguage } : {}),
+      ...(w.publicationStatus ? { publicationStatus: w.publicationStatus } : {}),
+      ...(w.demographic ? { demographic: w.demographic } : {}),
+      ...(w.contentRating ? { contentRating: w.contentRating } : {}),
+      ...(w.releaseYear ? { releaseYear: Number(w.releaseYear) } : {}),
       authors: w.author ? [String(w.author)] : [],
       artists: w.artist ? [String(w.artist)] : [],
     },
     canonicalTags: Array.isArray(w.canonicalTags) ? w.canonicalTags : [],
     externalIds: w.externalIds || {},
     sourceBindings: bindings,
-    provenance: "SOURCE_RAW",
+    provenance: w.provenance || "SOURCE_RAW",
   };
+}
+
+function enrichActiveLibraryFromCatalog(catalogSnapshot) {
+  if (!state.bridge) {
+    showToast("Rust WASM is still loading…");
+    return;
+  }
+  const works = getLibrary();
+  const statusEl = $("catalog-enrich-status");
+  if (!works.length) {
+    if (statusEl) {
+      statusEl.textContent = "Active profile library is empty — add or import titles first.";
+      statusEl.hidden = false;
+    }
+    showToast("Active profile library is empty.");
+    return;
+  }
+  try {
+    const res = unwrapEnvelope(
+      state.bridge.enrichWorksFromCatalog(
+        JSON.stringify({
+          works: works.map(toCanonicalWorkPayload),
+          catalog: catalogSnapshot,
+        }),
+      ),
+    );
+    const enrichedById = new Map((res.works || []).map((cw) => [cw.workId, cw]));
+    const updated = works.map((orig) => {
+      const cw = enrichedById.get(orig.workId);
+      if (!cw) return orig;
+      return {
+        ...orig,
+        canonicalTitle: cw.titles?.canonical || orig.canonicalTitle,
+        localizedTitles: cw.titles?.localized || orig.localizedTitles,
+        altTitles: Array.isArray(cw.titles?.alt) ? cw.titles.alt : orig.altTitles,
+        author: (cw.properties?.authors || [])[0] || orig.author || null,
+        artist: (cw.properties?.artists || [])[0] || orig.artist || null,
+        originFormat: cw.properties?.originFormat || orig.originFormat,
+        originalLanguage: cw.properties?.originalLanguage || orig.originalLanguage,
+        publicationStatus: cw.properties?.publicationStatus || orig.publicationStatus,
+        demographic: cw.properties?.demographic || orig.demographic,
+        contentRating: cw.properties?.contentRating || orig.contentRating,
+        releaseYear: cw.properties?.releaseYear || orig.releaseYear,
+        canonicalTags: Array.isArray(cw.canonicalTags) ? cw.canonicalTags : orig.canonicalTags,
+        externalIds: cw.externalIds || orig.externalIds || {},
+        provenance: cw.provenance || orig.provenance || "SOURCE_RAW",
+      };
+    });
+    setLibrary(updated);
+    renderLibrary();
+    const totalEntries = Array.isArray(catalogSnapshot?.entries) ? catalogSnapshot.entries.length : 0;
+    const msg = `Enriched ${res.enrichedCount} of ${works.length} title(s) locally from ${totalEntries} curated anchors.`;
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.hidden = false;
+    }
+    showToast(msg);
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = `Catalog enrichment failed: ${err.message}`;
+      statusEl.hidden = false;
+    }
+    showToast(`Catalog enrichment failed: ${err.message}`);
+  }
 }
 
 function mergeWorksIntoPrimary(primary, incoming) {
@@ -2002,6 +2072,29 @@ function bindEvents() {
 
   $("input-norm-tag").addEventListener("input", updateNormalizerLab);
   $("input-norm-chapter").addEventListener("input", updateNormalizerLab);
+
+  $("btn-enrich-builtin-catalog").addEventListener("click", async () => {
+    try {
+      const res = await fetch("./catalog/anchor-snapshot.json");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const snapshot = await res.json();
+      enrichActiveLibraryFromCatalog(snapshot);
+    } catch (err) {
+      showToast(`Failed to load built-in anchor snapshot: ${err.message}`);
+    }
+  });
+
+  $("input-custom-catalog").addEventListener("change", async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const snapshot = JSON.parse(await file.text());
+      enrichActiveLibraryFromCatalog(snapshot);
+    } catch (err) {
+      showToast(`Invalid catalog snapshot JSON: ${err.message}`);
+    }
+  });
 
   // Provider events
   $("prov-type").addEventListener("change", () => {

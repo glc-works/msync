@@ -30,6 +30,9 @@ export function createWasmBridge(mod) {
     matchCanonicalWork(reqJson) {
       return mod.match_canonical_work(reqJson);
     },
+    enrichWorksFromCatalog(reqJson) {
+      return mod.enrich_works_from_catalog(reqJson);
+    },
     encodeSyncOpsGzipBase64(opsJson) {
       return mod.encode_sync_ops_gzip_base64(opsJson);
     },

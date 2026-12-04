@@ -19,6 +19,8 @@ export function encrypt_e2e_mse2_base64(secret: string, plaintext_base64: string
 
 export function encrypt_e2e_payload_base64(secret: string, salt_hex: string, plaintext_base64: string): string;
 
+export function enrich_works_from_catalog(request_json: string): string;
+
 export function export_tachibk_bytes(works_json: string, now_ms: number): Uint8Array;
 
 export function import_tachibk_base64(tachibk_base64: string, device_id: string, now_ms: bigint): string;
@@ -58,6 +60,7 @@ export interface InitOutput {
     readonly encode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
     readonly encrypt_e2e_mse2_base64: (a: number, b: number, c: number, d: number) => [number, number];
     readonly encrypt_e2e_payload_base64: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly enrich_works_from_catalog: (a: number, b: number) => [number, number];
     readonly export_tachibk_bytes: (a: number, b: number, c: number) => [number, number, number, number];
     readonly import_tachibk_base64: (a: number, b: number, c: number, d: number, e: bigint) => [number, number];
     readonly import_tachibk_bytes: (a: number, b: number, c: number, d: number, e: number) => [number, number];
@@ -79,10 +82,12 @@ export interface InitOutput {
     readonly msync_encode_sync_ops_gzip_base64: (a: number) => number;
     readonly msync_encrypt_e2e_mse2_base64: (a: number, b: number) => number;
     readonly msync_encrypt_e2e_payload_base64: (a: number, b: number, c: number) => number;
+    readonly msync_enrich_works_from_catalog: (a: number) => number;
     readonly msync_export_tachibk_base64: (a: number, b: bigint) => number;
     readonly msync_free_string: (a: number) => void;
     readonly msync_import_tachibk_base64: (a: number, b: number, c: bigint) => number;
     readonly msync_inspect_cbz_base64: (a: number) => number;
+    readonly msync_match_canonical_work: (a: number) => number;
     readonly msync_parse_chapter_number: (a: number, b: number, c: number) => number;
     readonly msync_parse_s3_list_objects_keys: (a: number) => number;
     readonly msync_parse_webdav_hrefs: (a: number) => number;

@@ -1,10 +1,11 @@
-const CACHE_NAME = "msync-pwa-v3";
+const CACHE_NAME = "msync-pwa-v4";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./manifest.webmanifest",
   "./icon.svg",
+  "./catalog/anchor-snapshot.json",
   "./src/app.mjs",
   "./src/cbzStore.mjs",
   "./src/store.mjs",

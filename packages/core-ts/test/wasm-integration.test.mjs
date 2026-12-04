@@ -470,4 +470,50 @@ test("Real Rust WASM matchCanonicalWork returns AUTO_LINK, SUGGEST_MERGE, and CR
   assert.equal(createNew.decision, "CREATE_NEW");
 });
 
+test("Real Rust WASM enrichWorksFromCatalog enriches SOURCE_RAW works from anchor-snapshot.json while preserving USER_OVERRIDE", () => {
+  const snapshotPath = path.resolve(__dirname, "../../../apps/web/catalog/anchor-snapshot.json");
+  const catalog = JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+  assert.ok(Array.isArray(catalog.entries) && catalog.entries.length >= 10);
+
+  const works = [
+    {
+      workId: "msw_raw_solo",
+      titles: { canonical: "Na Honjaman Level Up", localized: {}, alt: [] },
+      properties: { authors: [], artists: [] },
+      canonicalTags: [],
+      externalIds: {},
+      sourceBindings: [{ sourceId: 1, url: "/m/solo" }],
+      provenance: "SOURCE_RAW",
+    },
+    {
+      workId: "msw_custom_frieren",
+      titles: { canonical: "My Favorite Elf Story", localized: {}, alt: [] },
+      properties: { authors: ["Kanehito Yamada"], artists: [] },
+      canonicalTags: ["cozy"],
+      externalIds: { anilist: 118586 },
+      sourceBindings: [{ sourceId: 2, url: "/m/frieren" }],
+      provenance: "USER_OVERRIDE",
+    },
+  ];
+
+  const enriched = unwrapEnvelope(bridge.enrichWorksFromCatalog(JSON.stringify({ works, catalog })));
+  assert.equal(enriched.enrichedCount, 2);
+
+  // SOURCE_RAW upgraded cleanly via alt title lookup
+  const solo = enriched.works[0];
+  assert.equal(solo.titles.canonical, "Solo Leveling");
+  assert.equal(solo.externalIds.anilist, 105398);
+  assert.equal(solo.externalIds.mal, 121496);
+  assert.equal(solo.properties.originFormat, "MANHWA");
+  assert.equal(solo.provenance, "CURATED_CATALOG");
+
+  // USER_OVERRIDE keeps custom title/tags/provenance while absorbing missing MAL ID
+  const frieren = enriched.works[1];
+  assert.equal(frieren.titles.canonical, "My Favorite Elf Story");
+  assert.equal(frieren.provenance, "USER_OVERRIDE");
+  assert.equal(frieren.externalIds.mal, 126287);
+  assert.ok(frieren.canonicalTags.includes("cozy"));
+});
+
+
 

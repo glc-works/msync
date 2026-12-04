@@ -10,6 +10,7 @@ export const decrypt_e2e_payload_base64: (a: number, b: number, c: number, d: nu
 export const encode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
 export const encrypt_e2e_mse2_base64: (a: number, b: number, c: number, d: number) => [number, number];
 export const encrypt_e2e_payload_base64: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+export const enrich_works_from_catalog: (a: number, b: number) => [number, number];
 export const export_tachibk_bytes: (a: number, b: number, c: number) => [number, number, number, number];
 export const import_tachibk_base64: (a: number, b: number, c: number, d: number, e: bigint) => [number, number];
 export const import_tachibk_bytes: (a: number, b: number, c: number, d: number, e: number) => [number, number];
@@ -31,10 +32,12 @@ export const msync_decrypt_e2e_payload_base64: (a: number, b: number, c: number)
 export const msync_encode_sync_ops_gzip_base64: (a: number) => number;
 export const msync_encrypt_e2e_mse2_base64: (a: number, b: number) => number;
 export const msync_encrypt_e2e_payload_base64: (a: number, b: number, c: number) => number;
+export const msync_enrich_works_from_catalog: (a: number) => number;
 export const msync_export_tachibk_base64: (a: number, b: bigint) => number;
 export const msync_free_string: (a: number) => void;
 export const msync_import_tachibk_base64: (a: number, b: number, c: bigint) => number;
 export const msync_inspect_cbz_base64: (a: number) => number;
+export const msync_match_canonical_work: (a: number) => number;
 export const msync_parse_chapter_number: (a: number, b: number, c: number) => number;
 export const msync_parse_s3_list_objects_keys: (a: number) => number;
 export const msync_parse_webdav_hrefs: (a: number) => number;

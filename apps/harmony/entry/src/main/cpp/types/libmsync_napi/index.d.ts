@@ -1,6 +1,8 @@
 export const canonicalizeTag: (raw: string) => string;
 export const recommendTags: (requestJson: string) => string;
 export const parseChapterNumber: (name: string, explicitNumber?: number) => string;
+export const matchCanonicalWork: (requestJson: string) => string;
+export const enrichWorksFromCatalog: (requestJson: string) => string;
 export const applySyncBatch: (requestJson: string) => string;
 export const encodeSyncOpsGzipBase64: (opsJson: string) => string;
 export const decodeSyncOpsGzipBase64: (gzipBase64: string) => string;

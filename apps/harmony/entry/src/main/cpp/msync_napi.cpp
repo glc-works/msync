@@ -21,6 +21,8 @@ char* msync_encrypt_e2e_mse2_base64(const char* secret, const char* plaintext_ba
 char* msync_encrypt_e2e_payload_base64(const char* secret, const char* salt_hex, const char* plaintext_base64);
 char* msync_decrypt_e2e_payload_base64(const char* secret, const char* salt_hex, const char* envelope_base64);
 char* msync_parse_chapter_number(const char* name, int32_t has_explicit, double explicit_number);
+char* msync_match_canonical_work(const char* request_json);
+char* msync_enrich_works_from_catalog(const char* request_json);
 void msync_free_string(char* ptr);
 }
 
@@ -88,6 +90,12 @@ static napi_value CanonicalizeTag(napi_env env, napi_callback_info info) {
 }
 static napi_value RecommendTags(napi_env env, napi_callback_info info) {
     return CallSingleStringFn(env, info, msync_recommend_tags);
+}
+static napi_value MatchCanonicalWork(napi_env env, napi_callback_info info) {
+    return CallSingleStringFn(env, info, msync_match_canonical_work);
+}
+static napi_value EnrichWorksFromCatalog(napi_env env, napi_callback_info info) {
+    return CallSingleStringFn(env, info, msync_enrich_works_from_catalog);
 }
 static napi_value ApplySyncBatch(napi_env env, napi_callback_info info) {
     return CallSingleStringFn(env, info, msync_apply_sync_batch);
@@ -183,6 +191,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"canonicalizeTag", nullptr, CanonicalizeTag, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"recommendTags", nullptr, RecommendTags, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"parseChapterNumber", nullptr, ParseChapterNumber, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"matchCanonicalWork", nullptr, MatchCanonicalWork, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"enrichWorksFromCatalog", nullptr, EnrichWorksFromCatalog, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"applySyncBatch", nullptr, ApplySyncBatch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"encodeSyncOpsGzipBase64", nullptr, EncodeSyncOpsGzipBase64, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"decodeSyncOpsGzipBase64", nullptr, DecodeSyncOpsGzipBase64, nullptr, nullptr, nullptr, napi_default, nullptr},

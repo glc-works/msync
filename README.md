@@ -9,15 +9,16 @@ Unified multi-platform client monorepo for **Android, iOS, HarmonyOS NEXT (5+), 
 | Path | Target Platforms | Core Bridge | Status |
 | :--- | :--- | :--- | :--- |
 | `packages/core-ts/` | Browser & HarmonyOS NEXT shared logic | `MsyncCoreBridge` (`msync-wasm` / `libmsync_napi`) | Implemented & unit-tested |
-| `apps/harmony/` | **HarmonyOS NEXT (5+ / API 12+)** | NAPI C++ (`msync_napi.cpp` → `libmsync_ffi.so`) + HUKS + `userAuth` | DevEco project scaffold + NAPI bridge + ArkUI pages |
-| `apps/web/` | **Browser / PWA** | `msync-wasm` (`wasm-bindgen`) + Companion Server (Suwayomi/Komga) | Browser shell scaffold |
-| `apps/mobile-desktop/` | **Android, iOS, Windows, macOS, Linux** | `msync-ffi` (`msync_ffi.udl` UniFFI / Flutter Rust Bridge) | Architecture & FFI integration scaffold |
+| `apps/web/` | **Browser / PWA** ([Live on GitHub Pages](https://glc-works.github.io/msync/)) | `msync-wasm` (`wasm-bindgen`) + Suwayomi / Komga online reader | Production-deployed PWA |
+| `apps/harmony/` | **HarmonyOS NEXT (5+ / API 12+)** | NAPI C++ (`msync_napi.cpp` → `libmsync_ffi.so`) + HUKS + `userAuth` | Full C ABI NAPI parity + ArkUI shell |
+| `apps/mobile-desktop/` | **Android, iOS, Windows, macOS, Linux** | `msync-ffi` (`msync_ffi.h`) + `msync` native Desktop CLI (`glc-works/msync-core` releases) | C ABI & native Desktop CLI ready |
 
 ## Key Capabilities
 
-- **Unlimited $N$-Profile Privacy Vault**: Visible & stealth hidden profiles, Argon2id PIN / native Biometric unlock, `FLAG_SECURE` / `setWindowPrivacyMode`, auto-lock back to `default` on background, and optional `XChaCha20-Poly1305` E2E encrypted cloud sync.
-- **Zero-Friction Migration from Mihon**: 1-tap `.tachibk` import/export and zero-copy dual-read support for both loose-image folders and `.cbz` archives via `msync-migrate`.
-- **Canonical Work & Normalized Tag Search**: Self-owned `CanonicalWork` (`msw_...`), EN/ID/romaji `TagNormalizer`, and normalized chapter numbers across sources.
+- **Unlimited $N$-Profile Privacy Vault**: Visible & stealth hidden profiles, Argon2id PIN / native Biometric unlock, cross-device custom `profileId` pairing, `FLAG_SECURE` / `setWindowPrivacyMode`, auto-lock back to `default` on background, and **MSE2 (`AES-256-GCM`)** + **MSE1 (`XChaCha20-Poly1305`)** E2E encrypted Sync v1 (WebDAV, GLC Drive, and S3/R2 SigV4).
+- **Zero-Friction Migration from Mihon**: 2-way `.tachibk` import/export, zero-copy dual-read for loose-image folders & `.cbz`, 1-click **Pack to .cbz** (`ComicInfo.xml` + `msync.json`) in Web PWA and `msync compact` on Desktop CLI.
+- **Canonical Work, Normalized Tag Search & Layer-2 Anchor Catalog**: Self-owned `CanonicalWork` (`msw_...`), conservative `WorkMatcher` auto-link + reversible merge/split, EN/ID/romaji `TagNormalizer`, normalized chapter numbers, and offline anonymous Curated Anchor Catalog enrichment (`USER_OVERRIDE` never overwritten).
+- **Online Companion Servers (Optional)**: Full search, source listing, chapter/book listing, and page streaming from self-hosted **Suwayomi** (Tachidesk) and **Komga**.
 
 ## Verification
 
