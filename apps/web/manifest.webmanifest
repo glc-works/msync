@@ -1,0 +1,17 @@
+{
+  "name": "MSync — Cross-Platform Manga Reader & Sync",
+  "short_name": "MSync",
+  "description": "Local-first multi-profile manga reader and Sync v1 client powered by Rust WebAssembly.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#131315",
+  "theme_color": "#131315",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

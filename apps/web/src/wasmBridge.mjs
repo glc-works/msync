@@ -1,0 +1,81 @@
+/**
+ * Browser WebAssembly bridge wrapping `msync-wasm` (`../wasm/msync_wasm.js`).
+ * Implements the `MsyncCoreBridge` interface shared with `packages/core-ts`.
+ */
+import initWasm, * as wasm from "../wasm/msync_wasm.js";
+
+let initPromise = null;
+
+export async function loadMsyncWasm() {
+  if (!initPromise) {
+    initPromise = initWasm().then(() => createWasmBridge(wasm));
+  }
+  return initPromise;
+}
+
+export function createWasmBridge(mod) {
+  return {
+    canonicalizeTag(raw) {
+      return mod.canonicalize_tag(raw);
+    },
+    recommendTags(reqJson) {
+      return mod.recommend_tags(reqJson);
+    },
+    parseChapterNumber(name, explicitNumber = null) {
+      return mod.parse_chapter_number(
+        name,
+        explicitNumber === null || explicitNumber === undefined ? undefined : Number(explicitNumber),
+      );
+    },
+    matchCanonicalWork(reqJson) {
+      return mod.match_canonical_work(reqJson);
+    },
+    encodeSyncOpsGzipBase64(opsJson) {
+      return mod.encode_sync_ops_gzip_base64(opsJson);
+    },
+    decodeSyncOpsGzipBase64(gzipBase64) {
+      return mod.decode_sync_ops_gzip_base64(gzipBase64);
+    },
+    applySyncBatch(reqJson) {
+      return mod.apply_sync_batch(reqJson);
+    },
+    compactSyncOps(opsJson) {
+      return mod.compact_sync_ops(opsJson);
+    },
+    signS3Request(reqJson) {
+      return mod.sign_s3_request(reqJson);
+    },
+    parseWebdavHrefs(xml) {
+      return mod.parse_webdav_hrefs(xml);
+    },
+    importTachibkBytes(uint8Array, deviceId, nowMs = Date.now()) {
+      return mod.import_tachibk_bytes(uint8Array, deviceId, nowMs);
+    },
+    inspectCbzBytes(uint8Array) {
+      return mod.inspect_cbz_bytes(uint8Array);
+    },
+    readCbzEntryBytes(uint8Array, entryName) {
+      return mod.read_cbz_entry_bytes(uint8Array, entryName);
+    },
+    addProfile(reqJson) {
+      return mod.add_profile(reqJson);
+    },
+    unlockProfileByPin(reqJson) {
+      return mod.unlock_profile_by_pin(reqJson);
+    },
+    encryptE2ePayloadBase64(secret, saltHex, plaintextBase64) {
+      return mod.encrypt_e2e_payload_base64(secret, saltHex, plaintextBase64);
+    },
+    decryptE2ePayloadBase64(secret, saltHex, envelopeBase64) {
+      return mod.decrypt_e2e_payload_base64(secret, saltHex, envelopeBase64);
+    },
+  };
+}
+
+export function unwrapEnvelope(rawJson) {
+  const parsed = JSON.parse(rawJson);
+  if (!parsed.ok) {
+    throw new Error(parsed.error || "MSync core operation failed");
+  }
+  return parsed.data;
+}

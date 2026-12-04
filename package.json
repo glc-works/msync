@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test packages/core-ts/test/*.test.mjs"
+    "test": "node --test packages/core-ts/test/*.test.mjs",
+    "web": "node scripts/serve-web.mjs",
+    "build:wasm": "bash scripts/build-wasm.sh"
   }
 }

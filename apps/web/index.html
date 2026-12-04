@@ -1,32 +1,402 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MSync Web — Cross-Platform Manga Reader & Sync</title>
-    <style>
-      body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #0f1115; color: #f1f5f9; }
-      main { max-width: 720px; margin: 0 auto; }
-      .card { background: #181c24; border: 1px solid #262c3a; border-radius: 14px; padding: 1.25rem; margin-top: 1rem; }
-      code { background: #232938; padding: 0.15rem 0.4rem; border-radius: 6px; }
-    </style>
-  </head>
-  <body>
-    <main>
-      <h1>MSync Web (PWA)</h1>
-      <p>
-        Browser client shell powered by <code>packages/core-ts</code> + <code>msync-wasm</code>
-        (compiled from <code>glc-works/msync-core</code>) and companion server providers (Suwayomi / Komga).
-      </p>
-      <div class="card">
-        <h2>Core Capabilities Wired in <code>packages/core-ts</code></h2>
-        <ul>
-          <li>Unlimited <em>N</em>-profile vault with Argon2id stealth PIN routing &amp; auto-lock</li>
-          <li>Mihon Sync v1 interoperability (<code>devices/</code> + isolated <code>profiles/&lt;id&gt;/devices/</code> + XChaCha20-Poly1305 E2E)</li>
-          <li>1-tap <code>.tachibk</code> import &amp; normalized EN/ID/romaji tag search via <code>msync-wasm</code></li>
-          <li>Suwayomi (1,000+ Keiyoushi extensions) &amp; Komga providers for CORS-free browser reading</li>
-        </ul>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#131315" />
+  <meta name="description" content="MSync — Local-first multi-profile manga reader, .tachibk & CBZ migrator, and E2E-encrypted Sync v1 client powered by Rust WebAssembly." />
+  <title>MSync — Cross-Platform Manga Reader &amp; Sync</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="rail" aria-label="Primary Navigation">
+      <div class="brand">
+        <img class="brand-mark" src="./icon.svg" alt="" />
+        <div>
+          <div class="brand-title">MSync</div>
+          <div class="brand-sub">Rust WASM Client</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="desktop-nav">
+        <button class="nav-btn" data-view="library" aria-current="page" id="nav-library">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>Library</span>
+        </button>
+        <button class="nav-btn" data-view="reader" id="nav-reader">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          <span>CBZ Reader</span>
+        </button>
+        <button class="nav-btn" data-view="migrate" id="nav-migrate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Migrate</span>
+        </button>
+        <button class="nav-btn" data-view="sources" id="nav-sources">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span>Sources</span>
+        </button>
+        <button class="nav-btn" data-view="vault" id="nav-vault">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Vault &amp; Sync</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <button class="profile-pill" id="btn-open-pin-pad" title="Switch or Stealth Unlock Profile">
+          <div class="profile-pill-meta">
+            <span class="profile-pill-name" id="active-profile-name">Main</span>
+            <span class="profile-pill-ns mono" id="active-profile-ns">devices/</span>
+          </div>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </button>
+        <div class="wasm-status" id="wasm-status">
+          <span class="status-dot" id="wasm-dot"></span>
+          <span id="wasm-label">Loading Rust WASM…</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <h1 class="page-title" id="topbar-title">Library</h1>
+          <span class="page-count" id="topbar-subtitle"></span>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-sm" id="btn-quick-lock" hidden>Lock Vault</button>
+          <button class="btn btn-sm" id="btn-pin-topbar">PIN Unlock</button>
+          <button class="btn btn-sm btn-ghost" id="btn-theme-toggle" title="Toggle Paper / Charcoal theme">Paper</button>
+        </div>
+      </header>
+
+      <div class="view-container">
+        <!-- VIEW 1: LIBRARY -->
+        <section class="view active" id="view-library" aria-label="Library">
+          <div class="search-bar">
+            <div class="search-input-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input class="input" id="library-search" type="search" placeholder="Search title, author, or tag (EN / ID / romaji, e.g. komedi, aksi, isekai)…" autocomplete="off" />
+            </div>
+            <button class="btn" id="btn-add-manual-work">+ Add Title</button>
+            <button class="btn btn-primary" id="btn-goto-migrate">Import .tachibk</button>
+          </div>
+
+          <div class="tag-rail" id="library-tag-rail" aria-label="Canonical tag filters"></div>
+          <div class="work-grid" id="library-grid"></div>
+          <div class="empty-state" id="library-empty" hidden>
+            <h3>Your profile library is empty</h3>
+            <p>Drop a Mihon <code>.tachibk</code> backup to deduplicate and migrate your entire shelf, open a local <code>.cbz</code> archive, or connect Suwayomi / Komga.</p>
+            <div class="row" style="justify-content:center;">
+              <button class="btn btn-primary" id="btn-empty-migrate">Migrate from Mihon</button>
+              <button class="btn" id="btn-empty-reader">Open .cbz Chapter</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: CBZ & LOOSE FOLDER READER -->
+        <section class="view" id="view-reader" aria-label="CBZ Reader">
+          <div class="reader-toolbar">
+            <div class="row">
+              <label class="btn btn-primary" for="input-cbz-file">Open .cbz</label>
+              <input id="input-cbz-file" type="file" accept=".cbz,.zip" hidden />
+              <label class="btn" for="input-folder-files">Open Loose Folder</label>
+              <input id="input-folder-files" type="file" webkitdirectory directory multiple hidden />
+              <span class="mono" id="reader-title" style="color:var(--ink-muted);">No chapter loaded</span>
+            </div>
+            <div class="row">
+              <select class="select" id="reader-mode" style="width:auto;" aria-label="Reading mode">
+                <option value="webtoon">Webtoon (Vertical)</option>
+                <option value="rtl">Single Page (RTL Manga)</option>
+                <option value="ltr">Single Page (LTR)</option>
+                <option value="double">Double Spread (RTL)</option>
+              </select>
+              <button class="btn btn-sm" id="btn-reader-prev" disabled>Prev</button>
+              <button class="btn btn-sm" id="btn-reader-next" disabled>Next</button>
+              <button class="btn btn-sm" id="btn-reader-fullscreen">Fullscreen</button>
+            </div>
+          </div>
+
+          <div class="reader-stage" id="reader-stage">
+            <div class="dropzone" id="cbz-dropzone" style="margin:24px; max-width:540px;">
+              <div class="dropzone-title">Drop a .cbz archive or loose chapter images here</div>
+              <div class="dropzone-sub">Parsed 100% locally inside Rust WebAssembly with natural page sorting (<code>2.jpg</code> before <code>10.jpg</code>), <code>ComicInfo.xml</code>, and <code>msync.json</code> metadata support.</div>
+            </div>
+          </div>
+
+          <div class="reader-scrubber" id="reader-scrubber" hidden>
+            <span class="mono" id="reader-page-indicator">1 / 1</span>
+            <input type="range" id="reader-range" min="0" max="0" value="0" />
+            <span class="tag-badge" id="reader-meta-badge" hidden></span>
+          </div>
+        </section>
+
+        <!-- VIEW 3: MIGRATION HUB (.tachibk) + CANON NORMALIZER LAB -->
+        <section class="view" id="view-migrate" aria-label="Migration Hub">
+          <div class="section-grid">
+            <div class="panel stack">
+              <div>
+                <h2>Mihon / Tachiyomi .tachibk Importer</h2>
+                <p class="muted">Drop your <code>.tachibk</code> (Gzip Protobuf) backup. Rust WASM decodes it locally, merges duplicate entries sharing MAL / AniList / MangaUpdates IDs into <code>CanonicalWork</code> anchors, and normalizes tags.</p>
+              </div>
+              <div class="dropzone" id="tachibk-dropzone">
+                <div class="dropzone-title">Drop .tachibk backup file here</div>
+                <div class="dropzone-sub">Zero upload — parsed strictly inside your browser's WebAssembly sandbox.</div>
+                <label class="btn btn-primary" for="input-tachibk-file">Choose .tachibk File</label>
+                <input id="input-tachibk-file" type="file" accept=".tachibk,.proto.gz,.gz" hidden />
+              </div>
+              <div id="tachibk-result" class="stack" hidden>
+                <div class="row-between">
+                  <strong id="tachibk-summary-text"></strong>
+                  <button class="btn btn-primary btn-sm" id="btn-commit-tachibk">Import into Active Profile</button>
+                </div>
+                <pre class="code-box" id="tachibk-preview-json"></pre>
+              </div>
+            </div>
+
+            <div class="panel stack">
+              <div>
+                <h2>Canonical Tag &amp; Chapter Normalizer</h2>
+                <p class="muted">Test <code>msync-canon</code> live in WebAssembly — resolves English, Indonesian, and Romaji tag synonyms plus messy chapter names.</p>
+              </div>
+              <div class="field">
+                <label for="input-norm-tag">Raw Tag (e.g. "komedi", "aksi", "isekai", "sci-fi", "bela diri")</label>
+                <input class="input" id="input-norm-tag" value="komedi" placeholder="Type any tag…" />
+              </div>
+              <pre class="code-box" id="out-norm-tag">Waiting for WASM…</pre>
+
+              <div class="field">
+                <label for="input-norm-chapter">Raw Chapter Title (e.g. "Vol. 3 Bab 12.5 — Extra Omake")</label>
+                <input class="input" id="input-norm-chapter" value="Vol. 3 Bab 12.5" placeholder="Type chapter name…" />
+              </div>
+              <pre class="code-box" id="out-norm-chapter">Waiting for WASM…</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: SOURCES (SUWAYOMI & KOMGA) -->
+        <section class="view" id="view-sources" aria-label="External Sources">
+          <div class="panel stack" style="margin-bottom:20px;">
+            <div>
+              <h2>Connect Suwayomi or Komga Server</h2>
+              <p class="muted">Browse your self-hosted Suwayomi (1,000+ Mihon extensions) or Komga CBZ server directly from the browser. Ensure CORS is enabled on your server if hosted on a different origin.</p>
+            </div>
+            <div class="section-grid">
+              <div class="field">
+                <label for="prov-type">Provider</label>
+                <select class="select" id="prov-type">
+                  <option value="suwayomi">Suwayomi (Tachidesk)</option>
+                  <option value="komga">Komga (CBZ / EPUB)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="prov-url">Server Base URL</label>
+                <input class="input" id="prov-url" placeholder="http://127.0.0.1:4567" />
+              </div>
+              <div class="field" id="prov-source-wrap">
+                <label for="prov-source-id">Suwayomi Source ID</label>
+                <input class="input" id="prov-source-id" value="0" />
+              </div>
+              <div class="field">
+                <label for="prov-auth">Authorization Header (Optional, e.g. Basic …)</label>
+                <input class="input" id="prov-auth" type="password" placeholder="Optional" />
+              </div>
+            </div>
+            <div class="row">
+              <input class="input" id="prov-query" placeholder="Search remote catalog…" style="flex:1 1 240px;" />
+              <button class="btn btn-primary" id="btn-prov-search">Search Provider</button>
+              <button class="btn" id="btn-prov-save">Save Config</button>
+            </div>
+            <div id="prov-error" style="color:var(--accent); font-size:13px;" hidden></div>
+          </div>
+          <div class="work-grid" id="prov-results"></div>
+        </section>
+
+        <!-- VIEW 5: MULTI-PROFILE VAULT & SYNC V1 -->
+        <section class="view" id="view-vault" aria-label="Profiles and Sync">
+          <div class="section-grid">
+            <div class="panel stack">
+              <div class="row-between">
+                <div>
+                  <h2>Multi-Profile Vault (Unlimited Profiles)</h2>
+                  <p class="muted" style="margin-bottom:0;">Unlimited isolated profiles with Argon2id PIN hashing, stealth hidden vaults, and automatic background locking.</p>
+                </div>
+                <button class="btn btn-primary btn-sm" id="btn-open-create-profile">+ New Profile</button>
+              </div>
+              <div class="profile-list" id="vault-profile-list"></div>
+              <div class="row">
+                <button class="btn btn-sm" id="btn-vault-pin-pad">Enter PIN / Stealth Unlock</button>
+                <button class="btn btn-sm" id="btn-toggle-privacy-shield">Test Privacy Curtain</button>
+              </div>
+            </div>
+
+            <div class="panel stack">
+              <div>
+                <h2>Sync v1 (Mihon-Sync Compatible)</h2>
+                <p class="muted">Active namespace: <code id="sync-namespace-display">devices/</code>. Private profiles automatically encrypt snapshots with <code>XChaCha20-Poly1305</code> (<code>.mse1</code>).</p>
+              </div>
+              <div class="field">
+                <label for="sync-backend">Backend</label>
+                <select class="select" id="sync-backend">
+                  <option value="webdav">WebDAV (Nextcloud / OwnCloud / Koofr)</option>
+                  <option value="s3">S3 / Cloudflare R2 (SigV4 in Rust WASM)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="sync-url">Base Endpoint URL</label>
+                <input class="input" id="sync-url" placeholder="https://dav.example.com/remote.php/dav/files/user/msync" />
+              </div>
+              <div class="row">
+                <div class="field" style="flex:1;">
+                  <label for="sync-user">Username / Access Key</label>
+                  <input class="input" id="sync-user" autocomplete="off" />
+                </div>
+                <div class="field" style="flex:1;">
+                  <label for="sync-pass">Password / Secret Key</label>
+                  <input class="input" id="sync-pass" type="password" autocomplete="off" />
+                </div>
+              </div>
+              <div class="field" id="sync-e2e-wrap">
+                <label for="sync-e2e-secret">E2E Encryption Passphrase (required for Private/NSFW profiles)</label>
+                <input class="input" id="sync-e2e-secret" type="password" placeholder="Never leaves your device" />
+              </div>
+              <div class="row">
+                <button class="btn" id="btn-sync-save">Save Settings</button>
+                <button class="btn" id="btn-sync-dryrun">Dry-Run Encrypt &amp; Sign</button>
+                <button class="btn btn-primary" id="btn-sync-push">Push Snapshot Now</button>
+              </div>
+              <pre class="code-box" id="sync-output" hidden></pre>
+            </div>
+          </div>
+        </section>
       </div>
     </main>
-  </body>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile Navigation">
+    <button data-view="library" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>Library</span>
+    </button>
+    <button data-view="reader">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+      <span>Reader</span>
+    </button>
+    <button data-view="migrate">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <span>Migrate</span>
+    </button>
+    <button data-view="sources">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+      <span>Sources</span>
+    </button>
+    <button data-view="vault">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      <span>Vault</span>
+    </button>
+  </nav>
+
+  <!-- Stealth PIN Pad Modal -->
+  <div class="backdrop" id="modal-pin" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+    <div class="modal">
+      <div class="row-between">
+        <h3 id="pin-modal-title">Profile PIN Unlock</h3>
+        <button class="btn btn-ghost btn-sm" id="btn-close-pin">Close</button>
+      </div>
+      <p class="muted" style="margin:0; font-size:13px;">Enter any visible or hidden stealth profile PIN. Verified locally via Argon2id in Rust WASM.</p>
+      <div class="pin-dots" id="pin-dots"></div>
+      <div id="pin-error" style="color:var(--accent); font-size:13px; text-align:center; min-height:18px;"></div>
+      <div class="pin-grid" id="pin-grid">
+        <button class="pin-key" data-digit="1">1</button>
+        <button class="pin-key" data-digit="2">2</button>
+        <button class="pin-key" data-digit="3">3</button>
+        <button class="pin-key" data-digit="4">4</button>
+        <button class="pin-key" data-digit="5">5</button>
+        <button class="pin-key" data-digit="6">6</button>
+        <button class="pin-key" data-digit="7">7</button>
+        <button class="pin-key" data-digit="8">8</button>
+        <button class="pin-key" data-digit="9">9</button>
+        <button class="pin-key" id="pin-clear">Clear</button>
+        <button class="pin-key" data-digit="0">0</button>
+        <button class="pin-key" id="pin-submit" style="background:var(--accent); color:#fff; border-color:var(--accent);">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Profile Modal -->
+  <div class="backdrop" id="modal-create-profile" role="dialog" aria-modal="true" aria-labelledby="create-profile-title">
+    <div class="modal stack">
+      <div class="row-between">
+        <h3 id="create-profile-title">Create New Profile</h3>
+        <button class="btn btn-ghost btn-sm" id="btn-close-create-profile">Close</button>
+      </div>
+      <div class="field">
+        <label for="new-prof-name">Profile Display Name</label>
+        <input class="input" id="new-prof-name" placeholder="e.g. Private Vault, Manhwa, Work…" />
+      </div>
+      <div class="field">
+        <label for="new-prof-pin">PIN (4–12 digits, optional for open profile)</label>
+        <input class="input" id="new-prof-pin" type="password" inputmode="numeric" placeholder="e.g. 2580" />
+      </div>
+      <div class="field">
+        <label for="new-prof-nsfw">Content Policy</label>
+        <select class="select" id="new-prof-nsfw">
+          <option value="BLOCK">Standard (SFW only)</option>
+          <option value="ALLOW">Allow Mature / NSFW Vault</option>
+        </select>
+      </div>
+      <label class="row" style="font-size:13.5px; cursor:pointer;">
+        <input type="checkbox" id="new-prof-hidden" />
+        <span>Stealth Hidden Profile (never shown in list; enter PIN to open)</span>
+      </label>
+      <label class="row" style="font-size:13.5px; cursor:pointer;">
+        <input type="checkbox" id="new-prof-e2e" checked />
+        <span>Enable E2E Encrypted Sync (<code>.mse1</code> XChaCha20-Poly1305)</span>
+      </label>
+      <div id="create-profile-error" style="color:var(--accent); font-size:13px;" hidden></div>
+      <button class="btn btn-primary" id="btn-submit-create-profile">Create Profile</button>
+    </div>
+  </div>
+
+  <!-- Work Detail Modal -->
+  <div class="backdrop" id="modal-work-detail" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <div class="modal modal-wide stack">
+      <div class="row-between">
+        <div>
+          <h3 id="detail-title"></h3>
+          <div class="mono" id="detail-work-id" style="font-size:12px; color:var(--ink-faint);"></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btn-close-detail">Close</button>
+      </div>
+      <div class="row" id="detail-external-ids"></div>
+      <div class="row" id="detail-tags"></div>
+      <div>
+        <strong style="font-size:13px; color:var(--ink-muted);">Source Bindings</strong>
+        <pre class="code-box" id="detail-bindings" style="margin-top:6px;"></pre>
+      </div>
+      <div class="row-between">
+        <button class="btn btn-sm" id="btn-detail-delete" style="color:var(--accent);">Remove from Profile</button>
+        <button class="btn btn-primary btn-sm" id="btn-detail-open-reader">Open CBZ Reader</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Privacy Blur Curtain -->
+  <div class="privacy-curtain" id="privacy-curtain">
+    <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    <h2 style="margin:0; font-family:var(--font-serif);">Privacy Shield Active</h2>
+    <p style="margin:0; color:var(--ink-muted); max-width:360px;">Private vault content is hidden while switching tabs or when privacy mode is engaged.</p>
+    <button class="btn btn-primary" id="btn-dismiss-curtain">Resume Session</button>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./src/app.mjs"></script>
+</body>
 </html>

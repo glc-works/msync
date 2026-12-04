@@ -1,0 +1,37 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const add_profile: (a: number, b: number) => [number, number];
+export const apply_sync_batch: (a: number, b: number) => [number, number];
+export const canonicalize_tag: (a: number, b: number) => [number, number];
+export const compact_sync_ops: (a: number, b: number) => [number, number];
+export const decode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
+export const decrypt_e2e_payload_base64: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+export const encode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
+export const encrypt_e2e_payload_base64: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+export const import_tachibk_base64: (a: number, b: number, c: number, d: number, e: bigint) => [number, number];
+export const import_tachibk_bytes: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+export const inspect_cbz_bytes: (a: number, b: number) => [number, number];
+export const match_canonical_work: (a: number, b: number) => [number, number];
+export const parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
+export const parse_webdav_hrefs: (a: number, b: number) => [number, number];
+export const read_cbz_entry_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const recommend_tags: (a: number, b: number) => [number, number];
+export const sign_s3_request: (a: number, b: number) => [number, number];
+export const unlock_profile_by_pin: (a: number, b: number) => [number, number];
+export const msync_add_profile: (a: number) => number;
+export const msync_apply_sync_batch: (a: number) => number;
+export const msync_canonicalize_tag: (a: number) => number;
+export const msync_free_string: (a: number) => void;
+export const msync_import_tachibk_base64: (a: number, b: number, c: bigint) => number;
+export const msync_recommend_tags: (a: number) => number;
+export const msync_sign_s3_request: (a: number) => number;
+export const msync_unlock_profile_by_pin: (a: number) => number;
+export const __wbindgen_exn_store: (a: number) => void;
+export const __externref_table_alloc: () => number;
+export const __wbindgen_externrefs: WebAssembly.Table;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __externref_table_dealloc: (a: number) => void;
+export const __wbindgen_start: () => void;

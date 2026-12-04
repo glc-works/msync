@@ -1,0 +1,1147 @@
+import {
+  ProfileSessionController,
+  MsyncSyncClient,
+  SuwayomiProvider,
+  KomgaProvider,
+} from "../../../packages/core-ts/src/index.mjs";
+import { loadMsyncWasm, unwrapEnvelope } from "./wasmBridge.mjs";
+import {
+  getOrCreateDeviceId,
+  loadTheme,
+  saveTheme,
+  loadRegistry,
+  saveRegistry,
+  loadProfileLibrary,
+  saveProfileLibrary,
+  loadProfileProgress,
+  saveProfileProgress,
+  loadProfileSyncConfig,
+  saveProfileSyncConfig,
+  loadProviderConfig,
+  saveProviderConfig,
+} from "./store.mjs";
+
+const VIEW_TITLES = {
+  library: "Library",
+  reader: "CBZ Reader",
+  migrate: "Migrate",
+  sources: "Sources",
+  vault: "Vault & Sync",
+};
+
+const state = {
+  bridge: null,
+  session: null,
+  deviceId: getOrCreateDeviceId(),
+  activeView: "library",
+  searchQuery: "",
+  selectedTags: new Set(),
+  pendingTachibk: null,
+  pinBuffer: "",
+  detailWorkId: null,
+  reader: {
+    title: "",
+    mode: "webtoon",
+    pageIndex: 0,
+    urls: [],
+    meta: null,
+  },
+};
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.remove("show"), 2800);
+}
+
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function applyTheme(theme) {
+  if (theme === "paper") {
+    document.documentElement.setAttribute("data-theme", "paper");
+    $("btn-theme-toggle").textContent = "Charcoal";
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    $("btn-theme-toggle").textContent = "Paper";
+  }
+  saveTheme(theme);
+}
+
+function switchView(viewId) {
+  state.activeView = viewId;
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewId}`));
+  document.querySelectorAll("[data-view]").forEach((btn) => {
+    if (btn.dataset.view === viewId) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
+  });
+  $("topbar-title").textContent = VIEW_TITLES[viewId] || "MSync";
+  renderTopbarSubtitle();
+}
+
+function getActiveProfile() {
+  return state.session ? state.session.activeProfile : { profileId: "default", displayName: "Main", authPolicy: "NONE" };
+}
+
+function getLibrary() {
+  return loadProfileLibrary(getActiveProfile().profileId);
+}
+
+function setLibrary(works) {
+  saveProfileLibrary(getActiveProfile().profileId, works);
+}
+
+function renderTopbarSubtitle() {
+  if (state.activeView === "library") {
+    const count = getLibrary().length;
+    $("topbar-subtitle").textContent = `${count} ${count === 1 ? "title" : "titles"}`;
+  } else if (state.activeView === "reader" && state.reader.urls.length) {
+    $("topbar-subtitle").textContent = `${state.reader.pageIndex + 1} / ${state.reader.urls.length} pages`;
+  } else {
+    $("topbar-subtitle").textContent = "";
+  }
+}
+
+function renderProfileHeader() {
+  const active = getActiveProfile();
+  const ns = state.session ? `${state.session.activeSyncDevicesPrefix}/` : "devices/";
+  $("active-profile-name").textContent = active.displayName;
+  $("active-profile-ns").textContent = ns;
+  $("sync-namespace-display").textContent = ns;
+  $("btn-quick-lock").hidden = active.profileId === "default" || active.authPolicy === "NONE";
+}
+
+function buildTagCatalog(works) {
+  const catalog = {};
+  for (const work of works) {
+    for (const rawTag of work.canonicalTags || []) {
+      const id = String(rawTag).toLowerCase();
+      if (!catalog[id]) {
+        catalog[id] = {
+          id,
+          displayName: id.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+          aliases: [],
+          workCount: 0,
+        };
+      }
+      catalog[id].workCount += 1;
+    }
+  }
+  return catalog;
+}
+
+function renderLibrary() {
+  const works = getLibrary();
+  const q = state.searchQuery.trim();
+  const catalog = buildTagCatalog(works);
+
+  // Use Rust WASM canonicalizer & recommender when available
+  let canonicalQueryTag = null;
+  let recommended = Object.values(catalog)
+    .sort((a, b) => b.workCount - a.workCount)
+    .slice(0, 14);
+
+  if (state.bridge) {
+    if (q) {
+      try {
+        const res = unwrapEnvelope(state.bridge.canonicalizeTag(q));
+        if (res?.id) canonicalQueryTag = res.id;
+      } catch {
+        // ignore
+      }
+    }
+    if (Object.keys(catalog).length > 0) {
+      try {
+        const rec = unwrapEnvelope(
+          state.bridge.recommendTags(
+            JSON.stringify({
+              catalog,
+              query: q || null,
+              selectedIds: Array.from(state.selectedTags),
+              limit: 14,
+            }),
+          ),
+        );
+        if (Array.isArray(rec) && rec.length > 0) {
+          recommended = rec;
+        }
+      } catch {
+        // fallback to local sort
+      }
+    }
+  }
+
+  // Render Tag Chips
+  const rail = $("library-tag-rail");
+  const allChipIds = new Set([...state.selectedTags, ...recommended.map((t) => t.id)]);
+  rail.innerHTML = "";
+  for (const tagId of allChipIds) {
+    const item = catalog[tagId] || { id: tagId, displayName: tagId, workCount: 0 };
+    const chip = document.createElement("button");
+    chip.className = `chip${state.selectedTags.has(tagId) ? " selected" : ""}`;
+    chip.innerHTML = `<span>${escapeHtml(item.displayName)}</span><span class="chip-badge">${item.workCount}</span>`;
+    chip.addEventListener("click", () => {
+      if (state.selectedTags.has(tagId)) state.selectedTags.delete(tagId);
+      else state.selectedTags.add(tagId);
+      renderLibrary();
+    });
+    rail.appendChild(chip);
+  }
+  if (state.selectedTags.size > 0) {
+    const clearBtn = document.createElement("button");
+    clearBtn.className = "chip";
+    clearBtn.textContent = "Clear tags";
+    clearBtn.addEventListener("click", () => {
+      state.selectedTags.clear();
+      renderLibrary();
+    });
+    rail.appendChild(clearBtn);
+  }
+
+  // Filter works
+  const lowerQ = q.toLowerCase();
+  const filtered = works.filter((w) => {
+    const tags = (w.canonicalTags || []).map((t) => String(t).toLowerCase());
+    for (const reqTag of state.selectedTags) {
+      if (!tags.includes(reqTag)) return false;
+    }
+    if (!lowerQ) return true;
+    const titleMatch = (w.canonicalTitle || "").toLowerCase().includes(lowerQ);
+    const authorMatch = (w.author || "").toLowerCase().includes(lowerQ);
+    const tagMatch = tags.some((t) => t.includes(lowerQ) || (canonicalQueryTag && t === canonicalQueryTag));
+    return titleMatch || authorMatch || tagMatch;
+  });
+
+  const grid = $("library-grid");
+  const empty = $("library-empty");
+  grid.innerHTML = "";
+  empty.hidden = works.length > 0;
+
+  if (works.length > 0 && filtered.length === 0) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No matching titles</h3><p>Try clearing tag filters or searching with an EN/ID/romaji synonym.</p></div>`;
+  } else {
+    for (const work of filtered) {
+      const card = document.createElement("button");
+      card.className = "work-card";
+      const bindingsCount = (work.sourceBindings || []).length;
+      const coverHtml = work.coverUrl
+        ? `<img src="${escapeHtml(work.coverUrl)}" alt="${escapeHtml(work.canonicalTitle)}" loading="lazy" />`
+        : `<div class="work-cover-fallback">
+             <span class="work-cover-fallback-meta">${escapeHtml((work.canonicalTags || [])[0] || "MSync")}</span>
+             <span class="work-cover-fallback-title">${escapeHtml(work.canonicalTitle)}</span>
+             <span class="work-cover-fallback-meta">${bindingsCount} ${bindingsCount === 1 ? "source" : "sources"}</span>
+           </div>`;
+      card.innerHTML = `
+        <div class="work-cover">
+          ${coverHtml}
+          ${bindingsCount > 1 ? `<span class="work-badge">${bindingsCount} merged</span>` : ""}
+        </div>
+        <div class="work-title">${escapeHtml(work.canonicalTitle)}</div>
+        <div class="work-sub">${escapeHtml(work.author || (work.canonicalTags || []).slice(0, 3).join(" · ") || work.workId)}</div>
+      `;
+      card.addEventListener("click", () => openWorkDetail(work));
+      grid.appendChild(card);
+    }
+  }
+  renderTopbarSubtitle();
+}
+
+function openWorkDetail(work) {
+  state.detailWorkId = work.workId;
+  $("detail-title").textContent = work.canonicalTitle;
+  $("detail-work-id").textContent = work.workId;
+
+  const ext = $("detail-external-ids");
+  ext.innerHTML = "";
+  const ids = work.externalIds || {};
+  for (const [k, v] of Object.entries(ids)) {
+    if (v !== null && v !== undefined && v !== "") {
+      const b = document.createElement("span");
+      b.className = "tag-badge sage";
+      b.textContent = `${k.toUpperCase()}: ${v}`;
+      ext.appendChild(b);
+    }
+  }
+
+  const tagsEl = $("detail-tags");
+  tagsEl.innerHTML = "";
+  for (const t of work.canonicalTags || []) {
+    const b = document.createElement("span");
+    b.className = "tag-badge";
+    b.textContent = t;
+    tagsEl.appendChild(b);
+  }
+
+  $("detail-bindings").textContent = JSON.stringify(work.sourceBindings || [], null, 2);
+  $("modal-work-detail").classList.add("open");
+}
+
+/* ---------- READER (CBZ WASM + LOOSE FOLDER) ---------- */
+function revokeReaderUrls() {
+  for (const url of state.reader.urls) {
+    URL.revokeObjectURL(url);
+  }
+  state.reader.urls = [];
+}
+
+function guessImageMime(name) {
+  const ext = String(name).split(".").pop()?.toLowerCase();
+  const map = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    avif: "image/avif",
+    gif: "image/gif",
+    bmp: "image/bmp",
+  };
+  return map[ext] || "image/jpeg";
+}
+
+async function openCbzFile(file) {
+  if (!state.bridge) {
+    showToast("Rust WASM is still loading…");
+    return;
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const info = unwrapEnvelope(state.bridge.inspectCbzBytes(bytes));
+    revokeReaderUrls();
+
+    const urls = info.pages.map((entryName) => {
+      const pageBytes = state.bridge.readCbzEntryBytes(bytes, entryName);
+      const blob = new Blob([pageBytes], { type: guessImageMime(entryName) });
+      return URL.createObjectURL(blob);
+    });
+
+    const title = info.meta?.seriesTitle
+      ? `${info.meta.seriesTitle} — ${info.meta.chapterTitle || file.name}`
+      : file.name;
+    loadReaderChapter(title, urls, info.meta || null);
+    showToast(`Opened ${file.name} (${urls.length} pages via Rust WASM)`);
+  } catch (err) {
+    showToast(`CBZ error: ${err.message}`);
+  }
+}
+
+function naturalCompare(a, b) {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function openLooseFolderFiles(fileList) {
+  const imageFiles = Array.from(fileList)
+    .filter((f) => /\.(jpe?g|png|webp|avif|gif|bmp)$/i.test(f.name))
+    .sort((a, b) => naturalCompare(a.name, b.name));
+  if (imageFiles.length === 0) {
+    showToast("No image pages found in selected folder.");
+    return;
+  }
+  revokeReaderUrls();
+  const urls = imageFiles.map((f) => URL.createObjectURL(f));
+  const folderName = imageFiles[0].webkitRelativePath?.split("/")[0] || "Local Folder Chapter";
+  loadReaderChapter(folderName, urls, null);
+  showToast(`Opened ${folderName} (${urls.length} loose pages)`);
+}
+
+function loadReaderChapter(title, urls, meta) {
+  const profileId = getActiveProfile().profileId;
+  const progress = loadProfileProgress(profileId);
+  const savedIdx = Math.min(progress[title] || 0, Math.max(0, urls.length - 1));
+
+  state.reader = {
+    title,
+    mode: $("reader-mode").value,
+    pageIndex: savedIdx,
+    urls,
+    meta,
+  };
+  $("reader-title").textContent = title;
+  $("reader-scrubber").hidden = false;
+  $("reader-range").max = String(Math.max(0, urls.length - 1));
+  $("reader-range").value = String(savedIdx);
+  if (meta?.workId) {
+    $("reader-meta-badge").textContent = `msync.json · ${meta.workId}`;
+    $("reader-meta-badge").hidden = false;
+  } else {
+    $("reader-meta-badge").hidden = true;
+  }
+  renderReaderStage();
+  switchView("reader");
+}
+
+function persistReaderProgress() {
+  if (!state.reader.title) return;
+  const profileId = getActiveProfile().profileId;
+  const progress = loadProfileProgress(profileId);
+  progress[state.reader.title] = state.reader.pageIndex;
+  saveProfileProgress(profileId, progress);
+}
+
+function renderReaderStage() {
+  const stage = $("reader-stage");
+  const { urls, mode, pageIndex } = state.reader;
+  if (!urls.length) return;
+
+  $("reader-page-indicator").textContent = `${pageIndex + 1} / ${urls.length}`;
+  $("reader-range").value = String(pageIndex);
+  $("btn-reader-prev").disabled = mode === "webtoon" || pageIndex <= 0;
+  $("btn-reader-next").disabled = mode === "webtoon" || pageIndex >= urls.length - 1;
+  renderTopbarSubtitle();
+
+  stage.innerHTML = "";
+  if (mode === "webtoon") {
+    const strip = document.createElement("div");
+    strip.className = "reader-pages-webtoon";
+    urls.forEach((u, i) => {
+      const img = document.createElement("img");
+      img.src = u;
+      img.alt = `Page ${i + 1}`;
+      img.loading = i < 3 ? "eager" : "lazy";
+      strip.appendChild(img);
+    });
+    stage.appendChild(strip);
+  } else {
+    const container = document.createElement("div");
+    container.className = `reader-pages-paged${mode === "double" ? " double" : ""}`;
+    const pagesToShow =
+      mode === "double" && pageIndex + 1 < urls.length
+        ? [urls[pageIndex + 1], urls[pageIndex]] // RTL spread
+        : [urls[pageIndex]];
+    for (const u of pagesToShow) {
+      const img = document.createElement("img");
+      img.src = u;
+      img.alt = `Page ${pageIndex + 1}`;
+      container.appendChild(img);
+    }
+    container.addEventListener("click", (ev) => {
+      const rect = container.getBoundingClientRect();
+      const clickedLeft = ev.clientX - rect.left < rect.width / 2;
+      const goNext = mode === "ltr" ? !clickedLeft : clickedLeft;
+      stepReader(goNext ? 1 : -1);
+    });
+    stage.appendChild(container);
+  }
+}
+
+function stepReader(delta) {
+  const { urls, mode, pageIndex } = state.reader;
+  if (!urls.length) return;
+  const step = mode === "double" ? delta * 2 : delta;
+  const next = Math.max(0, Math.min(urls.length - 1, pageIndex + step));
+  if (next !== pageIndex) {
+    state.reader.pageIndex = next;
+    persistReaderProgress();
+    renderReaderStage();
+  }
+}
+
+/* ---------- MIGRATE (.tachibk) + NORMALIZER LAB ---------- */
+async function handleTachibkFile(file) {
+  if (!state.bridge) {
+    showToast("Rust WASM is still loading…");
+    return;
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const data = unwrapEnvelope(state.bridge.importTachibkBytes(bytes, state.deviceId, Date.now()));
+    state.pendingTachibk = data;
+    $("tachibk-summary-text").textContent =
+      `${data.works.length} Canonical Works (${data.importedMangaCount} manga entries merged, ${data.importedChapterProgressCount} chapters, ${data.importedHistoryCount} history)`;
+    $("tachibk-preview-json").textContent = JSON.stringify(
+      data.works.slice(0, 5).map((w) => ({
+        workId: w.workId,
+        title: w.canonicalTitle,
+        externalIds: w.externalIds,
+        sources: (w.sourceBindings || []).length,
+        tags: w.canonicalTags,
+      })),
+      null,
+      2,
+    );
+    $("tachibk-result").hidden = false;
+    showToast(`Decoded ${file.name} in Rust WASM!`);
+  } catch (err) {
+    showToast(`Failed to decode .tachibk: ${err.message}`);
+  }
+}
+
+function updateNormalizerLab() {
+  if (!state.bridge) return;
+  try {
+    const tagRes = unwrapEnvelope(state.bridge.canonicalizeTag($("input-norm-tag").value));
+    $("out-norm-tag").textContent = JSON.stringify(tagRes, null, 2);
+  } catch (err) {
+    $("out-norm-tag").textContent = err.message;
+  }
+  try {
+    const chRes = unwrapEnvelope(state.bridge.parseChapterNumber($("input-norm-chapter").value));
+    $("out-norm-chapter").textContent = JSON.stringify(chRes, null, 2);
+  } catch (err) {
+    $("out-norm-chapter").textContent = err.message;
+  }
+}
+
+/* ---------- MULTI-PROFILE VAULT & STEALTH PIN ---------- */
+function renderVault() {
+  if (!state.session) return;
+  const list = $("vault-profile-list");
+  list.innerHTML = "";
+  const active = state.session.activeProfile;
+  const visible = state.session.visibleProfiles;
+
+  for (const prof of visible) {
+    const isActive = prof.profileId === active.profileId;
+    const item = document.createElement("div");
+    item.className = `profile-item${isActive ? " active" : ""}`;
+    const lockBadge = prof.authPolicy === "NONE" ? "Open" : "PIN Locked";
+    const e2eBadge = prof.e2eEncryptedSync ? `<span class="tag-badge amber">E2E .mse1</span>` : "";
+    item.innerHTML = `
+      <div>
+        <div style="font-weight:600;">${escapeHtml(prof.displayName)}</div>
+        <div class="row" style="margin-top:4px; gap:6px;">
+          <span class="tag-badge">${lockBadge}</span>
+          <span class="tag-badge">${escapeHtml(prof.nsfwPolicy)}</span>
+          ${e2eBadge}
+        </div>
+      </div>
+      <div>
+        ${
+          isActive
+            ? `<span class="tag-badge accent">Active</span>`
+            : `<button class="btn btn-sm">${prof.authPolicy === "NONE" ? "Switch" : "Unlock"}</button>`
+        }
+      </div>
+    `;
+    const btn = item.querySelector("button");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        if (prof.authPolicy === "NONE") {
+          state.session.switchToOpenProfile(prof.profileId);
+          saveRegistry(state.session.registry);
+          onActiveProfileChanged();
+          showToast(`Switched to ${prof.displayName}`);
+        } else {
+          openPinModal();
+        }
+      });
+    }
+    list.appendChild(item);
+  }
+
+  // If currently inside a stealth hidden profile, show an ephemeral banner with Lock button
+  if (active.isHidden) {
+    const stealthCard = document.createElement("div");
+    stealthCard.className = "profile-item active";
+    stealthCard.innerHTML = `
+      <div>
+        <div style="font-weight:600;">${escapeHtml(active.displayName)} (Stealth Session)</div>
+        <div class="row" style="margin-top:4px; gap:6px;">
+          <span class="tag-badge accent">Hidden Vault</span>
+          <span class="tag-badge amber">Auto-locks on tab switch</span>
+        </div>
+      </div>
+      <button class="btn btn-sm" id="btn-lock-stealth-inline">Lock Now</button>
+    `;
+    stealthCard.querySelector("button").addEventListener("click", lockToSafeProfile);
+    list.prepend(stealthCard);
+  }
+}
+
+function onActiveProfileChanged() {
+  renderProfileHeader();
+  renderLibrary();
+  renderVault();
+  hydrateSyncForm();
+}
+
+function lockToSafeProfile() {
+  if (!state.session) return;
+  if (state.session.onAppBackground()) {
+    saveRegistry(state.session.registry);
+    document.body.classList.remove("privacy-shield");
+    onActiveProfileChanged();
+    showToast("Vault locked — returned to Main profile");
+  }
+}
+
+function openPinModal() {
+  state.pinBuffer = "";
+  $("pin-error").textContent = "";
+  renderPinDots();
+  $("modal-pin").classList.add("open");
+}
+
+function renderPinDots() {
+  const wrap = $("pin-dots");
+  const len = Math.max(4, state.pinBuffer.length);
+  wrap.innerHTML = "";
+  for (let i = 0; i < len; i++) {
+    const dot = document.createElement("span");
+    dot.className = `pin-dot${i < state.pinBuffer.length ? " filled" : ""}`;
+    wrap.appendChild(dot);
+  }
+}
+
+function submitPinUnlock() {
+  if (!state.session || state.pinBuffer.length < 4) {
+    $("pin-error").textContent = "Enter at least 4 digits.";
+    return;
+  }
+  try {
+    const unlocked = state.session.unlockByPin(state.pinBuffer);
+    if (unlocked) {
+      saveRegistry(state.session.registry);
+      $("modal-pin").classList.remove("open");
+      state.pinBuffer = "";
+      onActiveProfileChanged();
+      showToast(`Unlocked profile: ${unlocked.displayName}`);
+    } else {
+      state.pinBuffer = "";
+      renderPinDots();
+      $("pin-error").textContent = "Invalid PIN.";
+    }
+  } catch (err) {
+    $("pin-error").textContent = err.message;
+  }
+}
+
+/* ---------- SYNC V1 ---------- */
+function hydrateSyncForm() {
+  const cfg = loadProfileSyncConfig(getActiveProfile().profileId);
+  $("sync-backend").value = cfg.backend || "webdav";
+  $("sync-url").value = cfg.baseUrl || "";
+  $("sync-user").value = cfg.username || "";
+  $("sync-pass").value = cfg.password || "";
+  $("sync-output").hidden = true;
+}
+
+function readSyncForm() {
+  const prev = loadProfileSyncConfig(getActiveProfile().profileId);
+  return {
+    ...prev,
+    backend: $("sync-backend").value,
+    baseUrl: $("sync-url").value.trim(),
+    username: $("sync-user").value.trim(),
+    password: $("sync-pass").value,
+  };
+}
+
+function buildSnapshotOpsFromLibrary() {
+  const works = getLibrary();
+  const now = Date.now();
+  return works.map((w, idx) => {
+    const primary = (w.sourceBindings || [])[0] || {};
+    return {
+      opId: `op_${now}_${idx}`,
+      deviceId: state.deviceId,
+      seq: idx + 1,
+      timestamp: now,
+      type: "MANGA_FAVORITE",
+      manga: {
+        source: Number(primary.sourceId) || 0,
+        url: String(primary.url || `/work/${w.workId}`),
+      },
+      mangaMeta: {
+        title: w.canonicalTitle,
+        thumbnailUrl: w.coverUrl || undefined,
+        author: w.author || undefined,
+        status: 0,
+        workId: w.workId,
+        externalIds: w.externalIds || undefined,
+        canonicalTags: w.canonicalTags || [],
+      },
+      favorite: true,
+      favoriteAtMs: now,
+    };
+  });
+}
+
+function runSyncDryRun() {
+  if (!state.bridge) return;
+  const active = getActiveProfile();
+  const cfg = readSyncForm();
+  const ops = buildSnapshotOpsFromLibrary();
+  const encoded = unwrapEnvelope(state.bridge.encodeSyncOpsGzipBase64(JSON.stringify(ops)));
+  const out = {
+    profile: active.profileId,
+    devicesPrefix: state.session.activeSyncDevicesPrefix,
+    opsCount: ops.length,
+    gzipBase64Bytes: encoded.length,
+  };
+
+  if (active.e2eEncryptedSync || $("sync-e2e-secret").value) {
+    const secret = $("sync-e2e-secret").value || "demo-passphrase";
+    const encrypted = unwrapEnvelope(
+      state.bridge.encryptE2ePayloadBase64(secret, cfg.e2eSaltHex, encoded),
+    );
+    const decrypted = unwrapEnvelope(
+      state.bridge.decryptE2ePayloadBase64(secret, cfg.e2eSaltHex, encrypted),
+    );
+    out.e2eEnvelope = "MSE1 (XChaCha20-Poly1305)";
+    out.e2eCiphertextBase64Bytes = encrypted.length;
+    out.roundTripVerified = decrypted === encoded;
+  }
+
+  if (cfg.backend === "s3" && cfg.baseUrl) {
+    try {
+      const parsed = new URL(cfg.baseUrl);
+      const signed = unwrapEnvelope(
+        state.bridge.signS3Request(
+          JSON.stringify({
+            method: "PUT",
+            host: parsed.host,
+            canonicalUri: `${parsed.pathname.replace(/\/+$/, "")}/${state.session.activeSyncDevicesPrefix}/${state.deviceId}/head.json`,
+            canonicalQuery: "",
+            region: cfg.s3Region || "auto",
+            accessKey: cfg.username || "ACCESS",
+            secretKey: cfg.password || "SECRET",
+            amzDate: new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z",
+            payloadBase64: "",
+          }),
+        ),
+      );
+      out.s3SigV4Preview = {
+        authorizationPrefix: String(signed.Authorization || "").slice(0, 64) + "…",
+        amzDate: signed["x-amz-date"],
+      };
+    } catch (err) {
+      out.s3SignError = err.message;
+    }
+  }
+
+  $("sync-output").textContent = JSON.stringify(out, null, 2);
+  $("sync-output").hidden = false;
+  showToast("Dry-run verified in Rust WASM");
+}
+
+async function pushSyncSnapshot() {
+  if (!state.bridge || !state.session) return;
+  const active = getActiveProfile();
+  const cfg = readSyncForm();
+  if (!cfg.baseUrl) {
+    showToast("Enter a WebDAV or S3 endpoint URL first.");
+    return;
+  }
+  const e2eSecret = $("sync-e2e-secret").value;
+  if (active.e2eEncryptedSync && !e2eSecret) {
+    showToast("This private profile requires an E2E passphrase before syncing.");
+    return;
+  }
+  const authHeader = cfg.username ? `Basic ${btoa(`${cfg.username}:${cfg.password}`)}` : "";
+  const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: window.fetch.bind(window) });
+  try {
+    const nextSeq = (cfg.headSeq || 0) + 1;
+    const head = await client.pushSingleSnapshot({
+      baseUrl: cfg.baseUrl,
+      authHeader,
+      devicesPrefix: state.session.activeSyncDevicesPrefix,
+      deviceId: state.deviceId,
+      deviceName: "MSync Web PWA",
+      ops: buildSnapshotOpsFromLibrary(),
+      headSeq: nextSeq,
+      e2eOptions: active.e2eEncryptedSync ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null,
+    });
+    cfg.headSeq = nextSeq;
+    saveProfileSyncConfig(active.profileId, cfg);
+    $("sync-output").textContent = JSON.stringify(head, null, 2);
+    $("sync-output").hidden = false;
+    showToast(`Pushed snapshot #${nextSeq}`);
+  } catch (err) {
+    $("sync-output").textContent = `Push failed: ${err.message}`;
+    $("sync-output").hidden = false;
+    showToast(`Sync failed: ${err.message}`);
+  }
+}
+
+/* ---------- PROVIDERS (SUWAYOMI & KOMGA) ---------- */
+function hydrateProviderForm() {
+  const cfg = loadProviderConfig();
+  $("prov-type").value = cfg.type;
+  $("prov-url").value = cfg.baseUrl;
+  $("prov-source-id").value = cfg.sourceId;
+  $("prov-auth").value = cfg.authHeader;
+  $("prov-source-wrap").hidden = cfg.type !== "suwayomi";
+}
+
+async function searchProvider() {
+  const type = $("prov-type").value;
+  const baseUrl = $("prov-url").value.trim();
+  const sourceId = $("prov-source-id").value.trim() || "0";
+  const authHeader = $("prov-auth").value.trim() || null;
+  const query = $("prov-query").value.trim();
+  $("prov-error").hidden = true;
+
+  if (!baseUrl) {
+    $("prov-error").textContent = "Enter your Suwayomi or Komga server URL.";
+    $("prov-error").hidden = false;
+    return;
+  }
+
+  try {
+    const res =
+      type === "komga"
+        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).searchSeries(query)
+        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).searchManga(sourceId, query);
+
+    const grid = $("prov-results");
+    grid.innerHTML = "";
+    if (!res.items.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No results</h3><p>Server responded cleanly with 0 matching titles.</p></div>`;
+      return;
+    }
+
+    for (const item of res.items) {
+      const card = document.createElement("button");
+      card.className = "work-card";
+      card.innerHTML = `
+        <div class="work-cover">
+          ${item.thumbnailUrl ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : `<div class="work-cover-fallback"><span class="work-cover-fallback-title">${escapeHtml(item.title)}</span></div>`}
+          <span class="work-badge">+ Add</span>
+        </div>
+        <div class="work-title">${escapeHtml(item.title)}</div>
+        <div class="work-sub">${escapeHtml(type.toUpperCase())}</div>
+      `;
+      card.addEventListener("click", () => {
+        const works = getLibrary();
+        const rawTags = [...(item.genres || []), ...(item.tags || [])];
+        const canonicalTags = rawTags
+          .map((t) => {
+            try {
+              return state.bridge ? unwrapEnvelope(state.bridge.canonicalizeTag(t)).id : t.toLowerCase();
+            } catch {
+              return t.toLowerCase();
+            }
+          })
+          .filter(Boolean);
+        works.unshift({
+          workId: `msw_${Date.now().toString(36)}`,
+          canonicalTitle: item.title,
+          coverUrl: item.thumbnailUrl,
+          canonicalTags: Array.from(new Set(canonicalTags)),
+          externalIds: {},
+          sourceBindings: [{ provider: type, sourceId: item.sourceId ?? item.seriesId, url: item.url ?? item.seriesId }],
+        });
+        setLibrary(works);
+        renderLibrary();
+        showToast(`Added "${item.title}" to ${getActiveProfile().displayName}`);
+      });
+      grid.appendChild(card);
+    }
+  } catch (err) {
+    $("prov-error").textContent = `Could not reach ${baseUrl}: ${err.message}`;
+    $("prov-error").hidden = false;
+  }
+}
+
+/* ---------- EVENT WIRING ---------- */
+function bindEvents() {
+  document.querySelectorAll("[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+
+  $("btn-theme-toggle").addEventListener("click", () => {
+    const isPaper = document.documentElement.getAttribute("data-theme") === "paper";
+    applyTheme(isPaper ? "charcoal" : "paper");
+  });
+
+  $("library-search").addEventListener("input", (ev) => {
+    state.searchQuery = ev.target.value;
+    renderLibrary();
+  });
+
+  $("btn-goto-migrate").addEventListener("click", () => switchView("migrate"));
+  $("btn-empty-migrate").addEventListener("click", () => switchView("migrate"));
+  $("btn-empty-reader").addEventListener("click", () => switchView("reader"));
+
+  $("btn-add-manual-work").addEventListener("click", () => {
+    const title = prompt("Manga / Manhwa title:");
+    if (!title || !title.trim()) return;
+    const rawTags = (prompt("Tags (comma-separated, e.g. aksi, komedi, isekai):") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const canonicalTags = rawTags.map((t) => {
+      try {
+        return state.bridge ? unwrapEnvelope(state.bridge.canonicalizeTag(t)).id : t.toLowerCase();
+      } catch {
+        return t.toLowerCase();
+      }
+    });
+    const works = getLibrary();
+    works.unshift({
+      workId: `msw_${Date.now().toString(36)}`,
+      canonicalTitle: title.trim(),
+      canonicalTags: Array.from(new Set(canonicalTags)),
+      externalIds: {},
+      sourceBindings: [{ provider: "manual", url: "local" }],
+    });
+    setLibrary(works);
+    renderLibrary();
+    showToast(`Added "${title.trim()}"`);
+  });
+
+  // Reader events
+  $("input-cbz-file").addEventListener("change", (ev) => {
+    if (ev.target.files?.[0]) openCbzFile(ev.target.files[0]);
+    ev.target.value = "";
+  });
+  $("input-folder-files").addEventListener("change", (ev) => {
+    if (ev.target.files?.length) openLooseFolderFiles(ev.target.files);
+    ev.target.value = "";
+  });
+  $("reader-mode").addEventListener("change", (ev) => {
+    state.reader.mode = ev.target.value;
+    renderReaderStage();
+  });
+  $("btn-reader-prev").addEventListener("click", () => stepReader(-1));
+  $("btn-reader-next").addEventListener("click", () => stepReader(1));
+  $("reader-range").addEventListener("input", (ev) => {
+    state.reader.pageIndex = Number(ev.target.value);
+    persistReaderProgress();
+    renderReaderStage();
+  });
+  $("btn-reader-fullscreen").addEventListener("click", () => {
+    const stage = $("reader-stage");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else stage.requestFullscreen?.();
+  });
+
+  const cbzDrop = $("cbz-dropzone");
+  cbzDrop.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    cbzDrop.classList.add("dragover");
+  });
+  cbzDrop.addEventListener("dragleave", () => cbzDrop.classList.remove("dragover"));
+  cbzDrop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    cbzDrop.classList.remove("dragover");
+    const files = e.dataTransfer?.files;
+    if (!files?.length) return;
+    if (files.length === 1 && /\.(cbz|zip)$/i.test(files[0].name)) {
+      openCbzFile(files[0]);
+    } else {
+      openLooseFolderFiles(files);
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (state.activeView !== "reader" || !state.reader.urls.length) return;
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (e.key === "ArrowRight") stepReader(state.reader.mode === "ltr" ? 1 : -1);
+    else if (e.key === "ArrowLeft") stepReader(state.reader.mode === "ltr" ? -1 : 1);
+    else if (e.key === " ") {
+      e.preventDefault();
+      stepReader(1);
+    } else if (e.key.toLowerCase() === "f") {
+      $("btn-reader-fullscreen").click();
+    }
+  });
+
+  // Migrate events
+  $("input-tachibk-file").addEventListener("change", (ev) => {
+    if (ev.target.files?.[0]) handleTachibkFile(ev.target.files[0]);
+    ev.target.value = "";
+  });
+  const tDrop = $("tachibk-dropzone");
+  tDrop.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    tDrop.classList.add("dragover");
+  });
+  tDrop.addEventListener("dragleave", () => tDrop.classList.remove("dragover"));
+  tDrop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    tDrop.classList.remove("dragover");
+    if (e.dataTransfer?.files?.[0]) handleTachibkFile(e.dataTransfer.files[0]);
+  });
+
+  $("btn-commit-tachibk").addEventListener("click", () => {
+    if (!state.pendingTachibk) return;
+    const existing = getLibrary();
+    const existingIds = new Set(existing.map((w) => w.workId));
+    const merged = [...existing];
+    let added = 0;
+    for (const work of state.pendingTachibk.works) {
+      if (!existingIds.has(work.workId)) {
+        merged.push(work);
+        added += 1;
+      }
+    }
+    setLibrary(merged);
+    state.pendingTachibk = null;
+    $("tachibk-result").hidden = true;
+    renderLibrary();
+    switchView("library");
+    showToast(`Imported ${added} canonical works into ${getActiveProfile().displayName}`);
+  });
+
+  $("input-norm-tag").addEventListener("input", updateNormalizerLab);
+  $("input-norm-chapter").addEventListener("input", updateNormalizerLab);
+
+  // Provider events
+  $("prov-type").addEventListener("change", () => {
+    $("prov-source-wrap").hidden = $("prov-type").value !== "suwayomi";
+  });
+  $("btn-prov-save").addEventListener("click", () => {
+    saveProviderConfig({
+      type: $("prov-type").value,
+      baseUrl: $("prov-url").value.trim(),
+      sourceId: $("prov-source-id").value.trim(),
+      authHeader: $("prov-auth").value.trim(),
+    });
+    showToast("Provider configuration saved");
+  });
+  $("btn-prov-search").addEventListener("click", searchProvider);
+
+  // Profile & Stealth PIN events
+  $("btn-open-pin-pad").addEventListener("click", openPinModal);
+  $("btn-pin-topbar").addEventListener("click", openPinModal);
+  $("btn-vault-pin-pad").addEventListener("click", openPinModal);
+  $("btn-close-pin").addEventListener("click", () => $("modal-pin").classList.remove("open"));
+  $("btn-quick-lock").addEventListener("click", lockToSafeProfile);
+
+  $("pin-grid").addEventListener("click", (ev) => {
+    const digit = ev.target.closest("[data-digit]")?.dataset.digit;
+    if (digit !== undefined && state.pinBuffer.length < 12) {
+      state.pinBuffer += digit;
+      $("pin-error").textContent = "";
+      renderPinDots();
+    }
+  });
+  $("pin-clear").addEventListener("click", () => {
+    state.pinBuffer = "";
+    $("pin-error").textContent = "";
+    renderPinDots();
+  });
+  $("pin-submit").addEventListener("click", submitPinUnlock);
+
+  $("btn-open-create-profile").addEventListener("click", () => {
+    $("create-profile-error").hidden = true;
+    $("new-prof-name").value = "";
+    $("new-prof-pin").value = "";
+    $("modal-create-profile").classList.add("open");
+  });
+  $("btn-close-create-profile").addEventListener("click", () =>
+    $("modal-create-profile").classList.remove("open"),
+  );
+  $("btn-submit-create-profile").addEventListener("click", () => {
+    if (!state.session) return;
+    const displayName = $("new-prof-name").value.trim();
+    const pin = $("new-prof-pin").value.trim();
+    const nsfwPolicy = $("new-prof-nsfw").value;
+    const isHidden = $("new-prof-hidden").checked;
+    const e2eEncryptedSync = $("new-prof-e2e").checked;
+
+    if (!displayName) {
+      $("create-profile-error").textContent = "Display name is required.";
+      $("create-profile-error").hidden = false;
+      return;
+    }
+    if (isHidden && pin.length < 4) {
+      $("create-profile-error").textContent = "Stealth hidden profiles require a PIN (min 4 digits).";
+      $("create-profile-error").hidden = false;
+      return;
+    }
+
+    try {
+      state.session.addProfile({
+        displayName,
+        pin: pin || null,
+        allowNsfw: nsfwPolicy !== "BLOCK",
+        isHidden,
+        flagSecure: Boolean(pin || isHidden),
+        autoLockSeconds: pin || isHidden ? 60 : 0,
+        e2eEncryptedSync,
+      });
+      saveRegistry(state.session.registry);
+      $("modal-create-profile").classList.remove("open");
+      renderVault();
+      showToast(isHidden ? "Stealth profile created (hidden from list)" : `Created profile "${displayName}"`);
+    } catch (err) {
+      $("create-profile-error").textContent = err.message;
+      $("create-profile-error").hidden = false;
+    }
+  });
+
+  // Work detail modal
+  $("btn-close-detail").addEventListener("click", () => $("modal-work-detail").classList.remove("open"));
+  $("btn-detail-open-reader").addEventListener("click", () => {
+    $("modal-work-detail").classList.remove("open");
+    switchView("reader");
+  });
+  $("btn-detail-delete").addEventListener("click", () => {
+    if (!state.detailWorkId) return;
+    setLibrary(getLibrary().filter((w) => w.workId !== state.detailWorkId));
+    $("modal-work-detail").classList.remove("open");
+    renderLibrary();
+    showToast("Removed title from active profile");
+  });
+
+  // Privacy curtain & auto-lock on tab switch
+  $("btn-toggle-privacy-shield").addEventListener("click", () => {
+    document.body.classList.add("privacy-shield");
+  });
+  $("btn-dismiss-curtain").addEventListener("click", () => {
+    document.body.classList.remove("privacy-shield");
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && state.session) {
+      const locked = state.session.onAppBackground();
+      if (locked) {
+        saveRegistry(state.session.registry);
+        onActiveProfileChanged();
+      }
+    }
+  });
+
+  // Sync events
+  $("btn-sync-save").addEventListener("click", () => {
+    saveProfileSyncConfig(getActiveProfile().profileId, readSyncForm());
+    showToast("Sync settings saved for active profile");
+  });
+  $("btn-sync-dryrun").addEventListener("click", runSyncDryRun);
+  $("btn-sync-push").addEventListener("click", pushSyncSnapshot);
+}
+
+/* ---------- BOOTSTRAP ---------- */
+async function boot() {
+  applyTheme(loadTheme());
+  hydrateProviderForm();
+  bindEvents();
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+
+  try {
+    state.bridge = await loadMsyncWasm();
+    state.session = new ProfileSessionController(
+      state.bridge,
+      loadRegistry(),
+      (privacyEnabled) => {
+        if (!privacyEnabled) document.body.classList.remove("privacy-shield");
+      },
+    );
+    $("wasm-dot").classList.add("ready");
+    $("wasm-label").textContent = "Rust WASM Ready";
+    onActiveProfileChanged();
+    updateNormalizerLab();
+  } catch (err) {
+    $("wasm-dot").classList.add("error");
+    $("wasm-label").textContent = `WASM load error`;
+    showToast(`Failed to load Rust WASM: ${err.message}`);
+  }
+}
+
+boot();
