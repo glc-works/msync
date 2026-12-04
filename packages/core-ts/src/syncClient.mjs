@@ -173,19 +173,26 @@ export class MsyncSyncClient {
         const rawBytes = new Uint8Array(await fileRes.arrayBuffer());
         let gzipBase64 = uint8ArrayToBase64(rawBytes);
 
-        const isEncrypted =
+        const isMse1 =
           fileName.endsWith(".mse1") ||
           (rawBytes.length >= 4 &&
             rawBytes[0] === 0x4d &&
             rawBytes[1] === 0x53 &&
             rawBytes[2] === 0x45 &&
             rawBytes[3] === 0x31);
-        if (isEncrypted) {
-          if (!e2eOptions?.secret || !e2eOptions?.saltHex) {
-            throw new Error(`Peer ${peerId} uses E2E encryption (.mse1); enter passphrase to decrypt`);
+        const isMse2 =
+          fileName.endsWith(".mse2") ||
+          (rawBytes.length >= 4 &&
+            rawBytes[0] === 0x4d &&
+            rawBytes[1] === 0x53 &&
+            rawBytes[2] === 0x45 &&
+            rawBytes[3] === 0x32);
+        if (isMse1 || isMse2) {
+          if (!e2eOptions?.secret || (isMse1 && !e2eOptions?.saltHex)) {
+            throw new Error(`Peer ${peerId} uses E2E encryption; enter passphrase to decrypt`);
           }
           const decEnv = JSON.parse(
-            this.bridge.decryptE2ePayloadBase64(e2eOptions.secret, e2eOptions.saltHex, gzipBase64),
+            this.bridge.decryptE2ePayloadBase64(e2eOptions.secret, e2eOptions.saltHex || "", gzipBase64),
           );
           if (!decEnv.ok) throw new Error(decEnv.error || `Failed to decrypt ${fileName}`);
           gzipBase64 = decEnv.data;

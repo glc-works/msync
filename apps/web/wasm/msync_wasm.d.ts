@@ -15,7 +15,11 @@ export function decrypt_e2e_payload_base64(secret: string, salt_hex: string, env
 
 export function encode_sync_ops_gzip_base64(ops_json: string): string;
 
+export function encrypt_e2e_mse2_base64(secret: string, plaintext_base64: string): string;
+
 export function encrypt_e2e_payload_base64(secret: string, salt_hex: string, plaintext_base64: string): string;
+
+export function export_tachibk_bytes(works_json: string, now_ms: number): Uint8Array;
 
 export function import_tachibk_base64(tachibk_base64: string, device_id: string, now_ms: bigint): string;
 
@@ -48,7 +52,9 @@ export interface InitOutput {
     readonly decode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
     readonly decrypt_e2e_payload_base64: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly encode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
+    readonly encrypt_e2e_mse2_base64: (a: number, b: number, c: number, d: number) => [number, number];
     readonly encrypt_e2e_payload_base64: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly export_tachibk_bytes: (a: number, b: number, c: number) => [number, number, number, number];
     readonly import_tachibk_base64: (a: number, b: number, c: number, d: number, e: bigint) => [number, number];
     readonly import_tachibk_bytes: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly inspect_cbz_bytes: (a: number, b: number) => [number, number];

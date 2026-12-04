@@ -84,6 +84,7 @@
               <input class="input" id="library-search" type="search" placeholder="Search title, author, or tag (EN / ID / romaji, e.g. komedi, aksi, isekai)…" autocomplete="off" />
             </div>
             <button class="btn" id="btn-add-manual-work">+ Add Title</button>
+            <button class="btn" id="btn-export-tachibk">Export .tachibk</button>
             <button class="btn btn-primary" id="btn-goto-migrate">Import .tachibk</button>
           </div>
 
@@ -151,13 +152,16 @@
           <div class="section-grid">
             <div class="panel stack">
               <div>
-                <h2>Mihon / Tachiyomi .tachibk Importer</h2>
-                <p class="muted">Drop your <code>.tachibk</code> (Gzip Protobuf) backup. Rust WASM decodes it locally, merges duplicate entries sharing MAL / AniList / MangaUpdates IDs into <code>CanonicalWork</code> anchors, and normalizes tags.</p>
+                <h2>Mihon / Tachiyomi .tachibk Importer &amp; Exporter</h2>
+                <p class="muted">2-way zero lock-in migration: drop a <code>.tachibk</code> backup to import &amp; deduplicate into <code>CanonicalWork</code>, or export the active profile back to standard Mihon <code>.tachibk</code> anytime.</p>
               </div>
               <div class="dropzone" id="tachibk-dropzone">
                 <div class="dropzone-title">Drop .tachibk backup file here</div>
                 <div class="dropzone-sub">Zero upload — parsed strictly inside your browser's WebAssembly sandbox.</div>
-                <label class="btn btn-primary" for="input-tachibk-file">Choose .tachibk File</label>
+                <div class="row" style="justify-content:center;">
+                  <label class="btn btn-primary" for="input-tachibk-file">Choose .tachibk File</label>
+                  <button class="btn" id="btn-migrate-export">Export Active Profile (.tachibk)</button>
+                </div>
                 <input id="input-tachibk-file" type="file" accept=".tachibk,.proto.gz,.gz" hidden />
               </div>
               <div id="tachibk-result" class="stack" hidden>

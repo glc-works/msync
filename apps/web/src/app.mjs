@@ -544,15 +544,25 @@ async function handleTachibkFile(file) {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const data = unwrapEnvelope(state.bridge.importTachibkBytes(bytes, state.deviceId, Date.now()));
-    state.pendingTachibk = data;
+    const normalizedWorks = (data.works || []).map((w) => ({
+      workId: w.workId,
+      canonicalTitle: w.titles?.canonical || w.canonicalTitle || "Untitled",
+      author: (w.properties?.authors || [])[0] || w.author || null,
+      artist: (w.properties?.artists || [])[0] || w.artist || null,
+      coverUrl: w.coverUrl || null,
+      canonicalTags: Array.isArray(w.canonicalTags) ? w.canonicalTags : [],
+      externalIds: w.externalIds || {},
+      sourceBindings: Array.isArray(w.sourceBindings) ? w.sourceBindings : [],
+    }));
+    state.pendingTachibk = { ...data, works: normalizedWorks };
     $("tachibk-summary-text").textContent =
-      `${data.works.length} Canonical Works (${data.importedMangaCount} manga entries merged, ${data.importedChapterProgressCount} chapters, ${data.importedHistoryCount} history)`;
+      `${normalizedWorks.length} Canonical Works (${data.importedMangaCount} manga entries merged, ${data.importedChapterProgressCount} chapters, ${data.importedHistoryCount} history)`;
     $("tachibk-preview-json").textContent = JSON.stringify(
-      data.works.slice(0, 5).map((w) => ({
+      normalizedWorks.slice(0, 5).map((w) => ({
         workId: w.workId,
         title: w.canonicalTitle,
         externalIds: w.externalIds,
-        sources: (w.sourceBindings || []).length,
+        sources: w.sourceBindings.length,
         tags: w.canonicalTags,
       })),
       null,
@@ -1020,6 +1030,37 @@ function bindEvents() {
   $("btn-goto-migrate").addEventListener("click", () => switchView("migrate"));
   $("btn-empty-migrate").addEventListener("click", () => switchView("migrate"));
   $("btn-empty-reader").addEventListener("click", () => switchView("reader"));
+
+  const exportActiveProfileTachibk = () => {
+    if (!state.bridge) {
+      showToast("Rust WASM is still loading…");
+      return;
+    }
+    const works = getLibrary();
+    if (!works.length) {
+      showToast("Active profile library is empty — nothing to export.");
+      return;
+    }
+    try {
+      const bytes = state.bridge.exportTachibkBytes(JSON.stringify(works), Date.now());
+      const blob = new Blob([bytes], { type: "application/gzip" });
+      const url = URL.createObjectURL(blob);
+      const safeName = getActiveProfile().displayName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "profile";
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `msync-${safeName}-${dateStr}.tachibk`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast(`Exported ${works.length} titles to .tachibk (${(bytes.byteLength / 1024).toFixed(1)} KB)`);
+    } catch (err) {
+      showToast(`Export failed: ${err.message}`);
+    }
+  };
+  $("btn-export-tachibk").addEventListener("click", exportActiveProfileTachibk);
+  $("btn-migrate-export").addEventListener("click", exportActiveProfileTachibk);
 
   $("btn-add-manual-work").addEventListener("click", () => {
     const title = prompt("Manga / Manhwa title:");

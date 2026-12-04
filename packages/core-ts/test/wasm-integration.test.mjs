@@ -210,3 +210,36 @@ test("Real Rust WASM + MsyncSyncClient: two-way WebDAV PROPFIND pull, .mse1 decr
   assert.equal(merged.totalApplied, 1);
   assert.equal(merged.ops[0].mangaMeta.title, "Omniscient Reader");
 });
+
+test("Real Rust WASM 2-way .tachibk export -> import round-trip & MSE2 Android E2E compatibility", () => {
+  const exportedBytes = bridge.exportTachibkBytes(
+    JSON.stringify([
+      {
+        workId: "msw_test_1",
+        canonicalTitle: "Frieren: Beyond Journey's End",
+        author: "Kanehito Yamada",
+        canonicalTags: ["fantasy", "adventure"],
+        externalIds: { anilist: 118586, mal: 126287 },
+        sourceBindings: [{ sourceId: 777, url: "/manga/frieren", sourceName: "MangaDex" }],
+      },
+    ]),
+    1733292000000,
+  );
+  assert.ok(exportedBytes instanceof Uint8Array);
+  assert.equal(exportedBytes[0], 0x1f);
+  assert.equal(exportedBytes[1], 0x8b);
+
+  const imported = unwrapEnvelope(bridge.importTachibkBytes(exportedBytes, "web-roundtrip", 1733292001000));
+  assert.equal(imported.works.length, 1);
+  assert.equal(imported.works[0].titles.canonical, "Frieren: Beyond Journey's End");
+  assert.equal(imported.works[0].externalIds.anilist, 118586);
+  assert.equal(imported.works[0].externalIds.mal, 126287);
+
+  // Verify MSE2 (PBKDF2 + AES-256-GCM) encrypt -> auto-detected decrypt round-trip
+  const plainB64 = Buffer.from("hello-android-mse2").toString("base64");
+  const mse2B64 = unwrapEnvelope(bridge.encryptE2eMse2Base64("shared-passphrase", plainB64));
+  const rawMse2 = Buffer.from(mse2B64, "base64");
+  assert.equal(rawMse2.subarray(0, 4).toString("ascii"), "MSE2");
+  const decB64 = unwrapEnvelope(bridge.decryptE2ePayloadBase64("shared-passphrase", "", mse2B64));
+  assert.equal(Buffer.from(decB64, "base64").toString("utf8"), "hello-android-mse2");
+});

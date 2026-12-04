@@ -51,6 +51,9 @@ export function createWasmBridge(mod) {
     importTachibkBytes(uint8Array, deviceId, nowMs = Date.now()) {
       return mod.import_tachibk_bytes(uint8Array, deviceId, nowMs);
     },
+    exportTachibkBytes(worksJson, nowMs = Date.now()) {
+      return mod.export_tachibk_bytes(worksJson, nowMs);
+    },
     inspectCbzBytes(uint8Array) {
       return mod.inspect_cbz_bytes(uint8Array);
     },
@@ -65,6 +68,9 @@ export function createWasmBridge(mod) {
     },
     encryptE2ePayloadBase64(secret, saltHex, plaintextBase64) {
       return mod.encrypt_e2e_payload_base64(secret, saltHex, plaintextBase64);
+    },
+    encryptE2eMse2Base64(secret, plaintextBase64) {
+      return mod.encrypt_e2e_mse2_base64(secret, plaintextBase64);
     },
     decryptE2ePayloadBase64(secret, saltHex, envelopeBase64) {
       return mod.decrypt_e2e_payload_base64(secret, saltHex, envelopeBase64);

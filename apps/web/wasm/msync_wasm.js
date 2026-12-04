@@ -149,6 +149,35 @@ export function encode_sync_ops_gzip_base64(ops_json) {
 
 /**
  * @param {string} secret
+ * @param {string} plaintext_base64
+ * @returns {string}
+ */
+export function encrypt_e2e_mse2_base64(secret, plaintext_base64) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(secret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(plaintext_base64, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.encrypt_e2e_mse2_base64(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * @param {string} secret
  * @param {string} salt_hex
  * @param {string} plaintext_base64
  * @returns {string}
@@ -178,6 +207,24 @@ export function encrypt_e2e_payload_base64(secret, salt_hex, plaintext_base64) {
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
+}
+
+/**
+ * @param {string} works_json
+ * @param {number} now_ms
+ * @returns {Uint8Array}
+ */
+export function export_tachibk_bytes(works_json, now_ms) {
+    const val2 = +now_ms;
+    const ptr0 = passStringToWasm0(works_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.export_tachibk_bytes(ptr0, len0, val2);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v3;
 }
 
 /**
