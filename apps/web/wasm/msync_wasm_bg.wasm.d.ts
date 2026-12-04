@@ -15,6 +15,7 @@ export const import_tachibk_base64: (a: number, b: number, c: number, d: number,
 export const import_tachibk_bytes: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const inspect_cbz_bytes: (a: number, b: number) => [number, number];
 export const match_canonical_work: (a: number, b: number) => [number, number];
+export const pack_cbz_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
 export const parse_s3_list_objects_keys: (a: number, b: number) => [number, number];
 export const parse_webdav_hrefs: (a: number, b: number) => [number, number];

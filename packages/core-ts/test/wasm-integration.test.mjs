@@ -377,3 +377,97 @@ test("Real Rust WASM supports cross-device custom profileId pairing and rejects 
   }, /Invalid or duplicate profileId/);
 });
 
+test("Real Rust WASM packCbzBytes -> inspectCbzBytes -> readCbzEntryBytes with natural sort, ComicInfo.xml, and msync.json", () => {
+  const pages = [
+    { name: "10.jpg", dataBase64: Buffer.from("JPEG_PAGE_10").toString("base64") },
+    { name: "2.jpg", dataBase64: Buffer.from("JPEG_PAGE_02").toString("base64") },
+    { name: "1.jpg", dataBase64: Buffer.from("JPEG_PAGE_01").toString("base64") },
+  ];
+  const meta = {
+    workId: "msw_cbz_test_1",
+    seriesTitle: "Frieren",
+    chapterTitle: "Chapter 12.5",
+    chapterNumber: 12.5,
+    canonicalTags: ["fantasy", "adventure"],
+  };
+
+  const cbzBytes = bridge.packCbzBytes(JSON.stringify(pages), JSON.stringify(meta));
+  assert.ok(cbzBytes instanceof Uint8Array);
+  assert.equal(cbzBytes[0], 0x50); // 'P'
+  assert.equal(cbzBytes[1], 0x4b); // 'K'
+
+  const info = unwrapEnvelope(bridge.inspectCbzBytes(cbzBytes));
+  assert.deepEqual(info.pages, ["0001.jpg", "0002.jpg", "0003.jpg"]);
+  assert.equal(info.meta.workId, "msw_cbz_test_1");
+  assert.equal(info.meta.seriesTitle, "Frieren");
+  assert.equal(info.meta.chapterNumber, 12.5);
+
+  // Natural sort must place 1.jpg -> 0001.jpg, 2.jpg -> 0002.jpg, 10.jpg -> 0003.jpg
+  assert.equal(Buffer.from(bridge.readCbzEntryBytes(cbzBytes, "0001.jpg")).toString("utf8"), "JPEG_PAGE_01");
+  assert.equal(Buffer.from(bridge.readCbzEntryBytes(cbzBytes, "0002.jpg")).toString("utf8"), "JPEG_PAGE_02");
+  assert.equal(Buffer.from(bridge.readCbzEntryBytes(cbzBytes, "0003.jpg")).toString("utf8"), "JPEG_PAGE_10");
+
+  const comicInfo = Buffer.from(bridge.readCbzEntryBytes(cbzBytes, "ComicInfo.xml")).toString("utf8");
+  assert.ok(comicInfo.includes("<Series>Frieren</Series>"));
+  assert.ok(comicInfo.includes("<Number>12.5</Number>"));
+});
+
+test("Real Rust WASM matchCanonicalWork returns AUTO_LINK, SUGGEST_MERGE, and CREATE_NEW", () => {
+  const existing = [
+    {
+      workId: "msw_frieren",
+      titles: { canonical: "Sousou no Frieren", localized: {}, alt: [] },
+      properties: { authors: ["Kanehito Yamada"], artists: [] },
+      canonicalTags: ["fantasy"],
+      externalIds: { anilist: 118586 },
+      sourceBindings: [{ sourceId: 10, url: "/manga/frieren" }],
+      provenance: "SOURCE_RAW",
+    },
+  ];
+
+  // Exact external ID match -> AUTO_LINK
+  const autoLink = unwrapEnvelope(
+    bridge.matchCanonicalWork(
+      JSON.stringify({
+        existing,
+        candidateTitle: "Frieren: Beyond Journey's End",
+        candidateAuthor: null,
+        candidateIds: { anilist: 118586 },
+        candidateBinding: { sourceId: 99, url: "/other/frieren" },
+      }),
+    ),
+  );
+  assert.equal(autoLink.decision, "AUTO_LINK");
+  assert.equal(autoLink.workId, "msw_frieren");
+
+  // Normalized title + author match without shared IDs -> SUGGEST_MERGE
+  const suggest = unwrapEnvelope(
+    bridge.matchCanonicalWork(
+      JSON.stringify({
+        existing,
+        candidateTitle: "sousou no frieren!",
+        candidateAuthor: "Kanehito Yamada",
+        candidateIds: {},
+        candidateBinding: null,
+      }),
+    ),
+  );
+  assert.equal(suggest.decision, "SUGGEST_MERGE");
+  assert.equal(suggest.workId, "msw_frieren");
+
+  // Unrelated work -> CREATE_NEW
+  const createNew = unwrapEnvelope(
+    bridge.matchCanonicalWork(
+      JSON.stringify({
+        existing,
+        candidateTitle: "Kingdom",
+        candidateAuthor: "Yasuhisa Hara",
+        candidateIds: {},
+        candidateBinding: null,
+      }),
+    ),
+  );
+  assert.equal(createNew.decision, "CREATE_NEW");
+});
+
+

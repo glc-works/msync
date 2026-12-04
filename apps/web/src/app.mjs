@@ -51,6 +51,7 @@ const state = {
     pageIndex: 0,
     urls: [],
     meta: null,
+    looseFiles: null,
   },
 };
 
@@ -216,6 +217,9 @@ function renderLibrary() {
     rail.appendChild(clearBtn);
   }
 
+  // Render canonical duplicate merge suggestions (WorkMatcher SUGGEST_MERGE)
+  renderMergeSuggestionsBanner(works);
+
   // Filter works
   const lowerQ = q.toLowerCase();
   const filtered = works.filter((w) => {
@@ -264,8 +268,275 @@ function renderLibrary() {
   renderTopbarSubtitle();
 }
 
-function openWorkDetail(work) {
+/* ---------- CANONICAL WORK MATCHER (AUTO-LINK, SUGGEST MERGE, REVERSIBLE SPLIT) ---------- */
+function bindingKey(b) {
+  return [b.provider || "", b.sourceId ?? "", b.mangaId ?? "", b.seriesId ?? "", b.url || ""].join("|");
+}
+
+function toCanonicalWorkPayload(w) {
+  const bindings = (w.sourceBindings || []).map((b) => ({
+    sourceId: Number.isFinite(Number(b.sourceId)) ? Math.trunc(Number(b.sourceId)) : 0,
+    url: String(b.url || ""),
+    ...(b.lang ? { lang: String(b.lang) } : {}),
+  }));
+  return {
+    workId: String(w.workId),
+    titles: {
+      canonical: String(w.canonicalTitle || ""),
+      localized: {},
+      alt: [],
+    },
+    properties: {
+      authors: w.author ? [String(w.author)] : [],
+      artists: w.artist ? [String(w.artist)] : [],
+    },
+    canonicalTags: Array.isArray(w.canonicalTags) ? w.canonicalTags : [],
+    externalIds: w.externalIds || {},
+    sourceBindings: bindings,
+    provenance: "SOURCE_RAW",
+  };
+}
+
+function mergeWorksIntoPrimary(primary, incoming) {
+  const existingBindings = Array.isArray(primary.sourceBindings) ? primary.sourceBindings : [];
+  const seenKeys = new Set(existingBindings.map(bindingKey));
+  const mergedBindings = [...existingBindings];
+  for (const b of incoming.sourceBindings || []) {
+    const key = bindingKey(b);
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      mergedBindings.push(b);
+    }
+  }
+
+  const mergedIds = { ...(incoming.externalIds || {}), ...(primary.externalIds || {}) };
+  for (const [k, v] of Object.entries(incoming.externalIds || {})) {
+    if ((mergedIds[k] === undefined || mergedIds[k] === null || mergedIds[k] === "") && v !== undefined && v !== null && v !== "") {
+      mergedIds[k] = v;
+    }
+  }
+
+  const absorbedSnapshot = {
+    workId: incoming.workId,
+    canonicalTitle: incoming.canonicalTitle,
+    author: incoming.author || null,
+    artist: incoming.artist || null,
+    coverUrl: incoming.coverUrl || null,
+    canonicalTags: [...(incoming.canonicalTags || [])],
+    externalIds: { ...(incoming.externalIds || {}) },
+    sourceBindings: [...(incoming.sourceBindings || [])],
+    mergedAtMs: Date.now(),
+  };
+
+  return {
+    ...primary,
+    author: primary.author || incoming.author || null,
+    artist: primary.artist || incoming.artist || null,
+    coverUrl: primary.coverUrl || incoming.coverUrl || null,
+    canonicalTags: Array.from(new Set([...(primary.canonicalTags || []), ...(incoming.canonicalTags || [])])),
+    externalIds: mergedIds,
+    sourceBindings: mergedBindings,
+    mergedFrom: [...(primary.mergedFrom || []), absorbedSnapshot],
+  };
+}
+
+function upsertWorkWithCanonicalMatch(works, candidate) {
+  const next = [...works];
+  if (state.bridge && next.length > 0) {
+    try {
+      const firstBinding = (candidate.sourceBindings || [])[0];
+      const candidateBinding =
+        firstBinding && firstBinding.url && firstBinding.url !== "local"
+          ? {
+              sourceId: Number.isFinite(Number(firstBinding.sourceId)) ? Math.trunc(Number(firstBinding.sourceId)) : 0,
+              url: String(firstBinding.url),
+            }
+          : null;
+      const decision = unwrapEnvelope(
+        state.bridge.matchCanonicalWork(
+          JSON.stringify({
+            existing: next.map(toCanonicalWorkPayload),
+            candidateTitle: candidate.canonicalTitle || "",
+            candidateAuthor: candidate.author || null,
+            candidateIds: candidate.externalIds || {},
+            candidateBinding,
+          }),
+        ),
+      );
+      if (decision.decision === "AUTO_LINK" && decision.workId) {
+        const idx = next.findIndex((w) => w.workId === decision.workId);
+        if (idx >= 0) {
+          next[idx] = mergeWorksIntoPrimary(next[idx], candidate);
+          return { works: next, action: "linked", target: next[idx] };
+        }
+      }
+      if (decision.decision === "SUGGEST_MERGE" && decision.workId) {
+        next.unshift(candidate);
+        return { works: next, action: "suggested", target: candidate, suggestedWorkId: decision.workId };
+      }
+    } catch {
+      // Fallback to direct insert if WASM match fails
+    }
+  }
+  next.unshift(candidate);
+  return { works: next, action: "added", target: candidate };
+}
+
+function findSuggestedDuplicatePairs(works) {
+  if (!state.bridge || works.length < 2 || works.length > 200) return [];
+  const payloads = works.map(toCanonicalWorkPayload);
+  const pairs = [];
+  const used = new Set();
+
+  for (let i = 1; i < works.length; i++) {
+    if (used.has(works[i].workId)) continue;
+    const candidate = works[i];
+    const prior = payloads.slice(0, i);
+    try {
+      const res = unwrapEnvelope(
+        state.bridge.matchCanonicalWork(
+          JSON.stringify({
+            existing: prior,
+            candidateTitle: candidate.canonicalTitle || "",
+            candidateAuthor: candidate.author || null,
+            candidateIds: candidate.externalIds || {},
+            candidateBinding: null,
+          }),
+        ),
+      );
+      if ((res.decision === "SUGGEST_MERGE" || res.decision === "AUTO_LINK") && res.workId && !used.has(res.workId)) {
+        const primary = works.find((w) => w.workId === res.workId);
+        if (primary) {
+          used.add(primary.workId);
+          used.add(candidate.workId);
+          pairs.push({ primary, duplicate: candidate, reason: res.decision });
+        }
+      }
+    } catch {
+      // ignore individual match failure
+    }
+  }
+  return pairs;
+}
+
+function renderMergeSuggestionsBanner(works) {
+  const banner = $("library-merge-banner");
+  if (!banner) return;
+  const pairs = findSuggestedDuplicatePairs(works);
+  if (!pairs.length) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+
+  banner.hidden = false;
+  banner.innerHTML = `
+    <div class="row-between">
+      <div>
+        <strong style="font-size:13.5px;">Possible Duplicate Works Detected (${pairs.length})</strong>
+        <div class="muted" style="font-size:12.5px;">Matched via Rust <code>WorkMatcher</code>. Merges are reversible anytime in Work Detail.</div>
+      </div>
+    </div>
+  `;
+
+  for (const { primary, duplicate } of pairs.slice(0, 4)) {
+    const row = document.createElement("div");
+    row.className = "row-between";
+    row.style.gap = "10px";
+    row.style.paddingTop = "6px";
+    row.innerHTML = `
+      <span style="font-size:13px;">
+        <strong>${escapeHtml(primary.canonicalTitle)}</strong>
+        <span class="muted">↔</span>
+        <strong>${escapeHtml(duplicate.canonicalTitle)}</strong>
+        ${primary.author ? `<span class="muted">(${escapeHtml(primary.author)})</span>` : ""}
+      </span>
+      <button class="btn btn-primary btn-sm" data-merge-pair="1">Merge Works</button>
+    `;
+    row.querySelector("[data-merge-pair]").addEventListener("click", () => {
+      const current = getLibrary();
+      const pIdx = current.findIndex((w) => w.workId === primary.workId);
+      const dIdx = current.findIndex((w) => w.workId === duplicate.workId);
+      if (pIdx < 0 || dIdx < 0) return;
+      const mergedPrimary = mergeWorksIntoPrimary(current[pIdx], current[dIdx]);
+      const updated = current
+        .map((w, idx) => (idx === pIdx ? mergedPrimary : w))
+        .filter((_, idx) => idx !== dIdx);
+      setLibrary(updated);
+      renderLibrary();
+      showToast(`Merged "${duplicate.canonicalTitle}" into "${primary.canonicalTitle}" (reversible)`);
+    });
+    banner.appendChild(row);
+  }
+}
+
+function splitMergedWork(workId) {
+  const works = getLibrary();
+  const idx = works.findIndex((w) => w.workId === workId);
+  if (idx < 0) return;
+  const work = works[idx];
+
+  if (Array.isArray(work.mergedFrom) && work.mergedFrom.length > 0) {
+    const remainingHistory = work.mergedFrom.slice(0, -1);
+    const restored = work.mergedFrom[work.mergedFrom.length - 1];
+    const restoredKeys = new Set((restored.sourceBindings || []).map(bindingKey));
+    const keptBindings = (work.sourceBindings || []).filter((b) => !restoredKeys.has(bindingKey(b)));
+    const updatedPrimary = {
+      ...work,
+      sourceBindings: keptBindings.length > 0 ? keptBindings : work.sourceBindings,
+      mergedFrom: remainingHistory,
+    };
+    const nextWorks = [...works];
+    nextWorks[idx] = updatedPrimary;
+    nextWorks.splice(idx + 1, 0, {
+      workId: restored.workId || `msw_split_${Date.now().toString(36)}`,
+      canonicalTitle: restored.canonicalTitle || work.canonicalTitle,
+      author: restored.author || work.author || null,
+      artist: restored.artist || null,
+      coverUrl: restored.coverUrl || work.coverUrl || null,
+      canonicalTags: restored.canonicalTags || [],
+      externalIds: restored.externalIds || {},
+      sourceBindings: restored.sourceBindings || [],
+    });
+    setLibrary(nextWorks);
+    renderLibrary();
+    openWorkDetail(updatedPrimary);
+    showToast(`Split "${restored.canonicalTitle}" back into its own work`);
+    return;
+  }
+
+  if (Array.isArray(work.sourceBindings) && work.sourceBindings.length > 1) {
+    const movedBinding = work.sourceBindings[work.sourceBindings.length - 1];
+    const updatedPrimary = {
+      ...work,
+      sourceBindings: work.sourceBindings.slice(0, -1),
+    };
+    const splitWork = {
+      workId: `msw_split_${Date.now().toString(36)}`,
+      canonicalTitle: `${work.canonicalTitle} (${movedBinding.provider || `Source ${movedBinding.sourceId}`})`,
+      author: work.author || null,
+      coverUrl: work.coverUrl || null,
+      canonicalTags: [...(work.canonicalTags || [])],
+      externalIds: {},
+      sourceBindings: [movedBinding],
+    };
+    const nextWorks = [...works];
+    nextWorks[idx] = updatedPrimary;
+    nextWorks.splice(idx + 1, 0, splitWork);
+    setLibrary(nextWorks);
+    renderLibrary();
+    openWorkDetail(updatedPrimary);
+    showToast(`Split source binding into "${splitWork.canonicalTitle}"`);
+  }
+}
+
+function getOnlineProviderBinding(work) {
+  return (work.sourceBindings || []).find((b) => b.provider === "suwayomi" || b.provider === "komga") || null;
+}
+
+function openWorkDetail(work, { autoLoadChapters = false } = {}) {
   state.detailWorkId = work.workId;
+  state.detailWork = work;
   $("detail-title").textContent = work.canonicalTitle;
   $("detail-work-id").textContent = work.workId;
 
@@ -291,15 +562,47 @@ function openWorkDetail(work) {
   }
 
   $("detail-bindings").textContent = JSON.stringify(work.sourceBindings || [], null, 2);
+
+  const inLibrary = getLibrary().some((w) => w.workId === work.workId);
+  $("btn-detail-delete").hidden = !inLibrary;
+
+  const canSplit =
+    inLibrary &&
+    ((Array.isArray(work.mergedFrom) && work.mergedFrom.length > 0) ||
+      (Array.isArray(work.sourceBindings) && work.sourceBindings.length > 1));
+  $("btn-detail-split").hidden = !canSplit;
+
+  const onlineBinding = getOnlineProviderBinding(work);
+  const chaptersWrap = $("detail-chapters-wrap");
+  const chaptersList = $("detail-chapters-list");
+  const chaptersStatus = $("detail-chapters-status");
+  chaptersList.innerHTML = "";
+  chaptersStatus.hidden = true;
+  chaptersWrap.hidden = !onlineBinding;
+
   $("modal-work-detail").classList.add("open");
+  if (onlineBinding && autoLoadChapters) {
+    loadWorkOnlineChapters(work, onlineBinding);
+  }
 }
 
-/* ---------- READER (CBZ WASM + LOOSE FOLDER) ---------- */
+/* ---------- READER (CBZ WASM + LOOSE FOLDER + ONLINE STREAMING) ---------- */
 function revokeReaderUrls() {
   for (const url of state.reader.urls) {
-    URL.revokeObjectURL(url);
+    if (typeof url === "string" && url.startsWith("blob:")) {
+      URL.revokeObjectURL(url);
+    }
   }
   state.reader.urls = [];
+}
+
+function bytesToBase64(uint8Array) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < uint8Array.length; i += chunkSize) {
+    binary += String.fromCharCode(...uint8Array.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 function guessImageMime(name) {
@@ -333,7 +636,7 @@ async function openCbzBytes(bytes, fileName, { persist = true } = {}) {
   const title = info.meta?.seriesTitle
     ? `${info.meta.seriesTitle} — ${info.meta.chapterTitle || fileName}`
     : fileName;
-  loadReaderChapter(title, urls, info.meta || null);
+  loadReaderChapter(title, urls, info.meta || null, { looseFiles: null });
 
   if (persist) {
     saveCbzForProfile(getActiveProfile().profileId, {
@@ -366,9 +669,11 @@ function resetReaderOnProfileSwitch() {
     pageIndex: 0,
     urls: [],
     meta: null,
+    looseFiles: null,
   };
   if ($("reader-title")) $("reader-title").textContent = "No chapter loaded";
   if ($("reader-scrubber")) $("reader-scrubber").hidden = true;
+  if ($("btn-reader-pack-cbz")) $("btn-reader-pack-cbz").hidden = true;
   if ($("reader-stage")) {
     $("reader-stage").innerHTML = `
       <div class="dropzone" id="cbz-dropzone" style="margin:24px; max-width:540px;">
@@ -439,14 +744,82 @@ function openLooseFolderFiles(fileList) {
   revokeReaderUrls();
   const urls = imageFiles.map((f) => URL.createObjectURL(f));
   const folderName = imageFiles[0].webkitRelativePath?.split("/")[0] || "Local Folder Chapter";
-  loadReaderChapter(folderName, urls, null);
+  loadReaderChapter(folderName, urls, null, { looseFiles: imageFiles });
   showToast(`Opened ${folderName} (${urls.length} loose pages)`);
 }
 
-function loadReaderChapter(title, urls, meta) {
+async function packLooseFolderToCbz() {
+  if (!state.bridge) {
+    showToast("Rust WASM is still loading…");
+    return;
+  }
+  const files = state.reader.looseFiles;
+  if (!Array.isArray(files) || files.length === 0) {
+    showToast("Open a loose image folder first to pack into .cbz.");
+    return;
+  }
+  const btn = $("btn-reader-pack-cbz");
+  btn.disabled = true;
+  const origLabel = btn.textContent;
+  btn.textContent = "Packing…";
+  try {
+    const pages = [];
+    for (const file of files) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      pages.push({ name: file.name, dataBase64: bytesToBase64(buf) });
+    }
+    const folderName = state.reader.title || "chapter";
+    let chapterNumber = null;
+    try {
+      const parsed = unwrapEnvelope(state.bridge.parseChapterNumber(folderName));
+      if (typeof parsed?.number === "number" && Number.isFinite(parsed.number)) {
+        chapterNumber = parsed.number;
+      }
+    } catch {
+      // optional
+    }
+    const meta = {
+      seriesTitle: folderName,
+      chapterTitle: folderName,
+      ...(chapterNumber !== null ? { chapterNumber } : {}),
+      canonicalTags: [],
+    };
+    const cbzBytes = state.bridge.packCbzBytes(JSON.stringify(pages), JSON.stringify(meta));
+    const safeFileName = `${folderName.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "chapter"}.cbz`;
+
+    await saveCbzForProfile(getActiveProfile().profileId, {
+      title: folderName,
+      fileName: safeFileName,
+      pageCount: pages.length,
+      meta,
+      bytes: cbzBytes,
+    }).catch(() => {});
+    renderOfflineCbzShelf();
+
+    const blob = new Blob([cbzBytes], { type: "application/vnd.comicbook+zip" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = safeFileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showToast(`Packed ${pages.length} pages into ${safeFileName} (with ComicInfo.xml + msync.json)`);
+  } catch (err) {
+    showToast(`Pack to .cbz failed: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origLabel;
+  }
+}
+
+function loadReaderChapter(title, urls, meta, { looseFiles = null } = {}) {
   const profileId = getActiveProfile().profileId;
   const progress = loadProfileProgress(profileId);
-  const savedIdx = Math.min(progress[title] || 0, Math.max(0, urls.length - 1));
+  const savedEntry = progress[title];
+  const rawSaved = typeof savedEntry === "number" ? savedEntry : Number(savedEntry?.page) || 0;
+  const savedIdx = Math.max(0, Math.min(rawSaved, Math.max(0, urls.length - 1)));
 
   state.reader = {
     title,
@@ -454,9 +827,11 @@ function loadReaderChapter(title, urls, meta) {
     pageIndex: savedIdx,
     urls,
     meta,
+    looseFiles,
   };
   $("reader-title").textContent = title;
   $("reader-scrubber").hidden = false;
+  $("btn-reader-pack-cbz").hidden = !(Array.isArray(looseFiles) && looseFiles.length > 0);
   $("reader-range").max = String(Math.max(0, urls.length - 1));
   $("reader-range").value = String(savedIdx);
   if (meta?.workId) {
@@ -473,7 +848,12 @@ function persistReaderProgress() {
   if (!state.reader.title) return;
   const profileId = getActiveProfile().profileId;
   const progress = loadProfileProgress(profileId);
-  progress[state.reader.title] = state.reader.pageIndex;
+  progress[state.reader.title] = {
+    page: state.reader.pageIndex,
+    total: state.reader.urls.length,
+    read: state.reader.urls.length > 0 && state.reader.pageIndex + 1 >= state.reader.urls.length,
+    updatedAt: Date.now(),
+  };
   saveProfileProgress(profileId, progress);
 }
 
@@ -1105,7 +1485,257 @@ function hydrateProviderForm() {
   $("prov-url").value = cfg.baseUrl;
   $("prov-source-id").value = cfg.sourceId;
   $("prov-auth").value = cfg.authHeader;
-  $("prov-source-wrap").hidden = cfg.type !== "suwayomi";
+  const isSuwayomi = cfg.type === "suwayomi";
+  $("prov-source-wrap").hidden = !isSuwayomi;
+  $("btn-prov-list-sources").hidden = !isSuwayomi;
+}
+
+function getProviderRuntimeConfig(binding = null) {
+  const saved = loadProviderConfig();
+  const formUrl = $("prov-url")?.value?.trim() || "";
+  const formAuth = $("prov-auth")?.value?.trim() || "";
+  return {
+    type: binding?.provider || $("prov-type")?.value || saved.type || "suwayomi",
+    baseUrl: (binding?.baseUrl || formUrl || saved.baseUrl || "").replace(/\/+$/, ""),
+    authHeader: formAuth || saved.authHeader || null,
+  };
+}
+
+async function resolvePageUrlsForReader(pageUrls, authHeader) {
+  if (!authHeader) return pageUrls;
+  const blobUrls = new Array(pageUrls.length);
+  const concurrency = 4;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < pageUrls.length) {
+      const idx = cursor++;
+      const res = await fetch(pageUrls[idx], {
+        method: "GET",
+        headers: { Authorization: authHeader },
+      });
+      if (!res.ok) {
+        throw new Error(`Page ${idx + 1} failed: HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      blobUrls[idx] = URL.createObjectURL(blob);
+    }
+  }
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, pageUrls.length) }, () => worker()));
+    return blobUrls;
+  } catch (err) {
+    for (const u of blobUrls) {
+      if (typeof u === "string" && u.startsWith("blob:")) URL.revokeObjectURL(u);
+    }
+    throw err;
+  }
+}
+
+async function openOnlineChapter({ providerType, baseUrl, authHeader, seriesTitle, chapter }) {
+  showToast(`Loading pages for "${chapter.name}"…`);
+  try {
+    const pageInfo =
+      providerType === "komga"
+        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listBookPages(chapter.bookId)
+        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listChapterPages(
+            chapter.mangaId,
+            chapter.chapterIndex,
+          );
+
+    if (!pageInfo.pageUrls.length) {
+      showToast("Server returned 0 pages for this chapter.");
+      return;
+    }
+
+    const resolvedUrls = await resolvePageUrlsForReader(pageInfo.pageUrls, authHeader);
+    revokeReaderUrls();
+    $("modal-work-detail").classList.remove("open");
+    const readerTitle = `${seriesTitle} — ${chapter.name}`;
+    loadReaderChapter(
+      readerTitle,
+      resolvedUrls,
+      {
+        seriesTitle,
+        chapterTitle: chapter.name,
+        chapterNumber: chapter.chapterNumber,
+      },
+      { looseFiles: null },
+    );
+    showToast(`Streaming ${resolvedUrls.length} pages from ${providerType.toUpperCase()}`);
+  } catch (err) {
+    showToast(`Failed to open online chapter: ${err.message}`);
+  }
+}
+
+async function loadWorkOnlineChapters(work, binding) {
+  const statusEl = $("detail-chapters-status");
+  const listEl = $("detail-chapters-list");
+  const loadBtn = $("btn-detail-load-chapters");
+  const { type, baseUrl, authHeader } = getProviderRuntimeConfig(binding);
+
+  if (!baseUrl) {
+    statusEl.textContent = "Set your Suwayomi or Komga Server Base URL in the Sources tab first.";
+    statusEl.hidden = false;
+    return;
+  }
+
+  loadBtn.disabled = true;
+  statusEl.textContent = `Fetching chapters from ${type.toUpperCase()} (${baseUrl})…`;
+  statusEl.hidden = false;
+  listEl.innerHTML = "";
+
+  try {
+    let chapters = [];
+    if (type === "komga") {
+      const seriesId = binding.seriesId || binding.url;
+      if (!seriesId) throw new Error("Missing Komga seriesId on source binding.");
+      chapters = await new KomgaProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listBooks(seriesId);
+    } else {
+      const mangaId =
+        binding.mangaId ||
+        (typeof binding.url === "string" && binding.url.match(/\/manga\/(\d+)/)?.[1]) ||
+        null;
+      if (!mangaId) {
+        throw new Error("Missing Suwayomi mangaId on source binding. Re-add from Sources to refresh.");
+      }
+      chapters = await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listChapters(
+        mangaId,
+      );
+    }
+
+    if (!chapters.length) {
+      statusEl.textContent = "Server returned 0 chapters.";
+      return;
+    }
+    statusEl.textContent = `${chapters.length} chapter(s) available — click Read to stream directly in MSync Reader.`;
+
+    for (const ch of chapters) {
+      let badgeText = "";
+      if (state.bridge) {
+        try {
+          const parsed = unwrapEnvelope(state.bridge.parseChapterNumber(ch.name, ch.chapterNumber));
+          if (typeof parsed?.number === "number" && Number.isFinite(parsed.number)) {
+            badgeText = `Ch. ${parsed.number}`;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!badgeText && typeof ch.chapterNumber === "number" && Number.isFinite(ch.chapterNumber)) {
+        badgeText = `Ch. ${ch.chapterNumber}`;
+      }
+
+      const row = document.createElement("div");
+      row.className = "profile-item";
+      row.innerHTML = `
+        <div style="min-width:0;">
+          <div style="font-weight:600; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(ch.name)}</div>
+          <div class="row" style="margin-top:4px; gap:6px;">
+            ${badgeText ? `<span class="tag-badge">${escapeHtml(badgeText)}</span>` : ""}
+            ${ch.pageCount ? `<span class="tag-badge">${ch.pageCount} pages</span>` : ""}
+            ${ch.read ? `<span class="tag-badge sage">Read</span>` : ""}
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" data-read-ch="1">Read</button>
+      `;
+      row.querySelector("[data-read-ch]").addEventListener("click", () => {
+        openOnlineChapter({
+          providerType: type,
+          baseUrl,
+          authHeader,
+          seriesTitle: work.canonicalTitle,
+          chapter: ch,
+        });
+      });
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    statusEl.textContent = `Could not load chapters: ${err.message}`;
+  } finally {
+    loadBtn.disabled = false;
+  }
+}
+
+async function listSuwayomiSources() {
+  const baseUrl = $("prov-url").value.trim();
+  const authHeader = $("prov-auth").value.trim() || null;
+  const listEl = $("prov-sources-list");
+  $("prov-error").hidden = true;
+
+  if (!baseUrl) {
+    $("prov-error").textContent = "Enter your Suwayomi server URL first.";
+    $("prov-error").hidden = false;
+    return;
+  }
+
+  try {
+    const sources = await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listSources();
+    listEl.innerHTML = "";
+    if (!sources.length) {
+      listEl.hidden = true;
+      showToast("Suwayomi returned 0 installed sources.");
+      return;
+    }
+    const currentId = $("prov-source-id").value.trim();
+    for (const src of sources) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `chip${src.id === currentId ? " selected" : ""}`;
+      chip.innerHTML = `<span>${escapeHtml(src.name)}</span>${src.lang ? `<span class="chip-badge">${escapeHtml(src.lang.toUpperCase())}</span>` : ""}`;
+      chip.addEventListener("click", () => {
+        $("prov-source-id").value = src.id;
+        listEl.querySelectorAll(".chip").forEach((c) => c.classList.remove("selected"));
+        chip.classList.add("selected");
+        showToast(`Selected source: ${src.name} (${src.id})`);
+      });
+      listEl.appendChild(chip);
+    }
+    listEl.hidden = false;
+    showToast(`Loaded ${sources.length} Suwayomi source(s)`);
+  } catch (err) {
+    $("prov-error").textContent = `Could not list Suwayomi sources: ${err.message}`;
+    $("prov-error").hidden = false;
+  }
+}
+
+function buildWorkFromProviderItem(type, baseUrl, item) {
+  const rawTags = [...(item.genres || []), ...(item.tags || [])];
+  const canonicalTags = rawTags
+    .map((t) => {
+      try {
+        return state.bridge ? unwrapEnvelope(state.bridge.canonicalizeTag(t)).id : t.toLowerCase();
+      } catch {
+        return t.toLowerCase();
+      }
+    })
+    .filter(Boolean);
+  const binding =
+    type === "komga"
+      ? {
+          provider: "komga",
+          baseUrl: baseUrl.replace(/\/+$/, ""),
+          sourceId: 0,
+          seriesId: item.seriesId,
+          url: `/series/${item.seriesId}`,
+        }
+      : {
+          provider: "suwayomi",
+          baseUrl: baseUrl.replace(/\/+$/, ""),
+          sourceId: Number(item.sourceId) || 0,
+          mangaId: item.mangaId,
+          url: item.url || (item.mangaId ? `/manga/${item.mangaId}` : ""),
+        };
+  return {
+    workId: `msw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    canonicalTitle: item.title,
+    author: item.author || null,
+    coverUrl: item.thumbnailUrl,
+    canonicalTags: Array.from(new Set(canonicalTags)),
+    externalIds: {},
+    sourceBindings: [binding],
+  };
 }
 
 async function searchProvider() {
@@ -1136,39 +1766,45 @@ async function searchProvider() {
     }
 
     for (const item of res.items) {
-      const card = document.createElement("button");
+      const card = document.createElement("div");
       card.className = "work-card";
+      card.style.cursor = "default";
       card.innerHTML = `
         <div class="work-cover">
           ${item.thumbnailUrl ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : `<div class="work-cover-fallback"><span class="work-cover-fallback-title">${escapeHtml(item.title)}</span></div>`}
-          <span class="work-badge">+ Add</span>
+          <span class="work-badge">${escapeHtml(type.toUpperCase())}</span>
         </div>
         <div class="work-title">${escapeHtml(item.title)}</div>
-        <div class="work-sub">${escapeHtml(type.toUpperCase())}</div>
+        <div class="work-sub">${escapeHtml(item.author || type.toUpperCase())}</div>
+        <div class="row" style="margin-top:8px; gap:6px;">
+          <button class="btn btn-primary btn-sm" style="flex:1;" data-prov-read="1">Chapters</button>
+          <button class="btn btn-sm" data-prov-add="1">+ Add</button>
+        </div>
       `;
-      card.addEventListener("click", () => {
-        const works = getLibrary();
-        const rawTags = [...(item.genres || []), ...(item.tags || [])];
-        const canonicalTags = rawTags
-          .map((t) => {
-            try {
-              return state.bridge ? unwrapEnvelope(state.bridge.canonicalizeTag(t)).id : t.toLowerCase();
-            } catch {
-              return t.toLowerCase();
-            }
-          })
-          .filter(Boolean);
-        works.unshift({
-          workId: `msw_${Date.now().toString(36)}`,
-          canonicalTitle: item.title,
-          coverUrl: item.thumbnailUrl,
-          canonicalTags: Array.from(new Set(canonicalTags)),
-          externalIds: {},
-          sourceBindings: [{ provider: type, sourceId: item.sourceId ?? item.seriesId, url: item.url ?? item.seriesId }],
-        });
-        setLibrary(works);
+
+      const addCandidateToLibrary = () => {
+        const candidate = buildWorkFromProviderItem(type, baseUrl, item);
+        const result = upsertWorkWithCanonicalMatch(getLibrary(), candidate);
+        setLibrary(result.works);
         renderLibrary();
-        showToast(`Added "${item.title}" to ${getActiveProfile().displayName}`);
+        if (result.action === "linked") {
+          showToast(`Auto-linked "${item.title}" to existing "${result.target.canonicalTitle}"`);
+        } else if (result.action === "suggested") {
+          showToast(`Added "${item.title}" — possible duplicate detected in Library`);
+        } else {
+          showToast(`Added "${item.title}" to ${getActiveProfile().displayName}`);
+        }
+        return result.target;
+      };
+
+      card.querySelector("[data-prov-add]").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        addCandidateToLibrary();
+      });
+      card.querySelector("[data-prov-read]").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const work = buildWorkFromProviderItem(type, baseUrl, item);
+        openWorkDetail(work, { autoLoadChapters: true });
       });
       grid.appendChild(card);
     }
@@ -1243,17 +1879,21 @@ function bindEvents() {
         return t.toLowerCase();
       }
     });
-    const works = getLibrary();
-    works.unshift({
+    const candidate = {
       workId: `msw_${Date.now().toString(36)}`,
       canonicalTitle: title.trim(),
       canonicalTags: Array.from(new Set(canonicalTags)),
       externalIds: {},
       sourceBindings: [{ provider: "manual", url: "local" }],
-    });
-    setLibrary(works);
+    };
+    const res = upsertWorkWithCanonicalMatch(getLibrary(), candidate);
+    setLibrary(res.works);
     renderLibrary();
-    showToast(`Added "${title.trim()}"`);
+    showToast(
+      res.action === "suggested"
+        ? `Added "${title.trim()}" — possible duplicate detected`
+        : `Added "${title.trim()}"`,
+    );
   });
 
   // Reader events
@@ -1265,6 +1905,7 @@ function bindEvents() {
     if (ev.target.files?.length) openLooseFolderFiles(ev.target.files);
     ev.target.value = "";
   });
+  $("btn-reader-pack-cbz").addEventListener("click", packLooseFolderToCbz);
   $("reader-mode").addEventListener("change", (ev) => {
     state.reader.mode = ev.target.value;
     renderReaderStage();
@@ -1332,22 +1973,31 @@ function bindEvents() {
 
   $("btn-commit-tachibk").addEventListener("click", () => {
     if (!state.pendingTachibk) return;
-    const existing = getLibrary();
-    const existingIds = new Set(existing.map((w) => w.workId));
-    const merged = [...existing];
+    let current = getLibrary();
+    const existingIds = new Set(current.map((w) => w.workId));
     let added = 0;
+    let linked = 0;
     for (const work of state.pendingTachibk.works) {
-      if (!existingIds.has(work.workId)) {
-        merged.push(work);
+      if (existingIds.has(work.workId)) continue;
+      const res = upsertWorkWithCanonicalMatch(current, work);
+      current = res.works;
+      if (res.action === "linked") {
+        linked += 1;
+      } else {
+        existingIds.add(work.workId);
         added += 1;
       }
     }
-    setLibrary(merged);
+    setLibrary(current);
     state.pendingTachibk = null;
     $("tachibk-result").hidden = true;
     renderLibrary();
     switchView("library");
-    showToast(`Imported ${added} canonical works into ${getActiveProfile().displayName}`);
+    showToast(
+      linked > 0
+        ? `Imported ${added} new + auto-linked ${linked} existing work(s) into ${getActiveProfile().displayName}`
+        : `Imported ${added} canonical works into ${getActiveProfile().displayName}`,
+    );
   });
 
   $("input-norm-tag").addEventListener("input", updateNormalizerLab);
@@ -1355,7 +2005,10 @@ function bindEvents() {
 
   // Provider events
   $("prov-type").addEventListener("change", () => {
-    $("prov-source-wrap").hidden = $("prov-type").value !== "suwayomi";
+    const isSuwayomi = $("prov-type").value === "suwayomi";
+    $("prov-source-wrap").hidden = !isSuwayomi;
+    $("btn-prov-list-sources").hidden = !isSuwayomi;
+    if (!isSuwayomi) $("prov-sources-list").hidden = true;
   });
   $("btn-prov-save").addEventListener("click", () => {
     saveProviderConfig({
@@ -1367,6 +2020,7 @@ function bindEvents() {
     showToast("Provider configuration saved");
   });
   $("btn-prov-search").addEventListener("click", searchProvider);
+  $("btn-prov-list-sources").addEventListener("click", listSuwayomiSources);
 
   // Profile & Stealth PIN events
   $("btn-open-pin-pad").addEventListener("click", openPinModal);
@@ -1450,6 +2104,16 @@ function bindEvents() {
   $("btn-detail-open-reader").addEventListener("click", () => {
     $("modal-work-detail").classList.remove("open");
     switchView("reader");
+  });
+  $("btn-detail-load-chapters").addEventListener("click", () => {
+    const work = getLibrary().find((w) => w.workId === state.detailWorkId) || state.detailWork;
+    if (!work) return;
+    const binding = getOnlineProviderBinding(work);
+    if (binding) loadWorkOnlineChapters(work, binding);
+  });
+  $("btn-detail-split").addEventListener("click", () => {
+    if (!state.detailWorkId) return;
+    splitMergedWork(state.detailWorkId);
   });
   $("btn-detail-delete").addEventListener("click", () => {
     if (!state.detailWorkId) return;

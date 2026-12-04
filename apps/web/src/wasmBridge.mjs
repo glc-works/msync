@@ -63,6 +63,9 @@ export function createWasmBridge(mod) {
     readCbzEntryBytes(uint8Array, entryName) {
       return mod.read_cbz_entry_bytes(uint8Array, entryName);
     },
+    packCbzBytes(pagesJson, metaJson) {
+      return mod.pack_cbz_bytes(pagesJson, metaJson);
+    },
     addProfile(reqJson) {
       return mod.add_profile(reqJson);
     },

@@ -149,11 +149,115 @@ test("SuwayomiProvider and KomgaProvider normalize search responses", async () =
       ok: true,
       json: async () => ({
         last: true,
-        content: [{ id: "ser-1", name: "Berserk", metadata: { title: "Berserk", genres: ["Seinen"], tags: ["Dark"] } }],
+        content: [
+          {
+            id: "ser-1",
+            name: "Berserk",
+            metadata: { title: "Berserk", genres: ["Seinen"], tags: ["Dark"] },
+            booksMetadata: { authors: [{ name: "Kentaro Miura" }] },
+          },
+        ],
       }),
     }),
   });
   const kRes = await komga.searchSeries("berserk");
   assert.equal(kRes.hasNextPage, false);
   assert.equal(kRes.items[0].title, "Berserk");
+  assert.equal(kRes.items[0].author, "Kentaro Miura");
+});
+
+test("SuwayomiProvider lists sources, chapters, and chapter page URLs with auth header", async () => {
+  const seenUrls = [];
+  const suwayomi = new SuwayomiProvider({
+    baseUrl: "http://192.168.1.10:4567/",
+    authHeader: "Basic dXNlcjpwYXNz",
+    httpFetch: async (url, init) => {
+      seenUrls.push({ url, auth: init.headers.Authorization });
+      if (url.endsWith("/api/v1/source/list")) {
+        return {
+          ok: true,
+          json: async () => [{ id: "101", displayName: "MangaDex (EN)", lang: "en", isNsfw: false }],
+        };
+      }
+      if (url.includes("/api/v1/manga/7/chapters")) {
+        return {
+          ok: true,
+          json: async () => [
+            { index: 1, name: "Chapter 1", chapterNumber: 1, pageCount: 3, read: false, scanlator: "Flame" },
+          ],
+        };
+      }
+      if (url.endsWith("/api/v1/manga/7/chapter/1")) {
+        return {
+          ok: true,
+          json: async () => ({ name: "Chapter 1", pageCount: 3 }),
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+
+  const sources = await suwayomi.listSources();
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].id, "101");
+  assert.equal(sources[0].name, "MangaDex (EN)");
+
+  const chapters = await suwayomi.listChapters("7");
+  assert.equal(chapters.length, 1);
+  assert.equal(chapters[0].chapterIndex, 1);
+  assert.equal(chapters[0].scanlator, "Flame");
+
+  const pages = await suwayomi.listChapterPages("7", 1);
+  assert.equal(pages.pageCount, 3);
+  assert.deepEqual(pages.pageUrls, [
+    "http://192.168.1.10:4567/api/v1/manga/7/chapter/1/page/0",
+    "http://192.168.1.10:4567/api/v1/manga/7/chapter/1/page/1",
+    "http://192.168.1.10:4567/api/v1/manga/7/chapter/1/page/2",
+  ]);
+  assert.ok(seenUrls.every((u) => u.auth === "Basic dXNlcjpwYXNz"));
+});
+
+test("KomgaProvider lists books and book page URLs", async () => {
+  const komga = new KomgaProvider({
+    baseUrl: "http://192.168.1.10:25600/",
+    authHeader: "Basic a29tZ2E=",
+    httpFetch: async (url) => {
+      if (url.includes("/api/v1/series/ser-1/books")) {
+        return {
+          ok: true,
+          json: async () => ({
+            content: [
+              {
+                id: "book-1",
+                name: "Vol 01",
+                metadata: { title: "Volume 1", numberSort: 1 },
+                media: { pagesCount: 2 },
+                readProgress: { completed: true },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith("/api/v1/books/book-1/pages")) {
+        return {
+          ok: true,
+          json: async () => [{ number: 1 }, { number: 2 }],
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+
+  const books = await komga.listBooks("ser-1");
+  assert.equal(books.length, 1);
+  assert.equal(books[0].bookId, "book-1");
+  assert.equal(books[0].chapterNumber, 1);
+  assert.equal(books[0].read, true);
+
+  const pages = await komga.listBookPages("book-1");
+  assert.equal(pages.pageCount, 2);
+  assert.deepEqual(pages.pageUrls, [
+    "http://192.168.1.10:25600/api/v1/books/book-1/pages/1",
+    "http://192.168.1.10:25600/api/v1/books/book-1/pages/2",
+  ]);
 });

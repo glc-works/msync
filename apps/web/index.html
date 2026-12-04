@@ -89,6 +89,7 @@
           </div>
 
           <div class="tag-rail" id="library-tag-rail" aria-label="Canonical tag filters"></div>
+          <div class="panel stack" id="library-merge-banner" style="margin-bottom:16px; padding:14px 16px;" hidden></div>
           <div class="work-grid" id="library-grid"></div>
           <div class="empty-state" id="library-empty" hidden>
             <h3>Your profile library is empty</h3>
@@ -108,6 +109,7 @@
               <input id="input-cbz-file" type="file" accept=".cbz,.zip" hidden />
               <label class="btn" for="input-folder-files">Open Loose Folder</label>
               <input id="input-folder-files" type="file" webkitdirectory directory multiple hidden />
+              <button class="btn btn-sm" id="btn-reader-pack-cbz" hidden>Pack to .cbz</button>
               <span class="mono" id="reader-title" style="color:var(--ink-muted);">No chapter loaded</span>
             </div>
             <div class="row">
@@ -198,7 +200,7 @@
           <div class="panel stack" style="margin-bottom:20px;">
             <div>
               <h2>Connect Suwayomi or Komga Server</h2>
-              <p class="muted">Browse your self-hosted Suwayomi (1,000+ Mihon extensions) or Komga CBZ server directly from the browser. Ensure CORS is enabled on your server if hosted on a different origin.</p>
+              <p class="muted">Browse and read chapters online from your self-hosted Suwayomi (1,000+ Mihon extensions) or Komga CBZ server directly in MSync Reader.</p>
             </div>
             <div class="section-grid">
               <div class="field">
@@ -224,8 +226,10 @@
             <div class="row">
               <input class="input" id="prov-query" placeholder="Search remote catalog…" style="flex:1 1 240px;" />
               <button class="btn btn-primary" id="btn-prov-search">Search Provider</button>
+              <button class="btn" id="btn-prov-list-sources">List Sources</button>
               <button class="btn" id="btn-prov-save">Save Config</button>
             </div>
+            <div id="prov-sources-list" class="row" style="flex-wrap:wrap; gap:6px;" hidden></div>
             <div id="prov-error" style="color:var(--accent); font-size:13px;" hidden></div>
           </div>
           <div class="work-grid" id="prov-results"></div>
@@ -404,8 +408,19 @@
         <strong style="font-size:13px; color:var(--ink-muted);">Source Bindings</strong>
         <pre class="code-box" id="detail-bindings" style="margin-top:6px;"></pre>
       </div>
+      <div id="detail-chapters-wrap" class="stack" hidden>
+        <div class="row-between">
+          <strong style="font-size:13px; color:var(--ink-muted);">Online Chapters (Suwayomi / Komga)</strong>
+          <button class="btn btn-sm" id="btn-detail-load-chapters">Load Chapters</button>
+        </div>
+        <div id="detail-chapters-status" class="muted" style="font-size:12.5px;" hidden></div>
+        <div id="detail-chapters-list" class="profile-list" style="max-height:240px; overflow-y:auto;"></div>
+      </div>
       <div class="row-between">
-        <button class="btn btn-sm" id="btn-detail-delete" style="color:var(--accent);">Remove from Profile</button>
+        <div class="row" style="gap:8px;">
+          <button class="btn btn-sm" id="btn-detail-delete" style="color:var(--accent);">Remove from Profile</button>
+          <button class="btn btn-sm" id="btn-detail-split" hidden>Split Merged Sources</button>
+        </div>
         <button class="btn btn-primary btn-sm" id="btn-detail-open-reader">Open CBZ Reader</button>
       </div>
     </div>

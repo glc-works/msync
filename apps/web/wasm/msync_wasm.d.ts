@@ -29,6 +29,8 @@ export function inspect_cbz_bytes(bytes: Uint8Array | number[]): string;
 
 export function match_canonical_work(request_json: string): string;
 
+export function pack_cbz_bytes(pages_json: string, meta_json: string): Uint8Array;
+
 export function parse_chapter_number(name: string, explicit_number?: number | null): string;
 
 export function parse_s3_list_objects_keys(xml: string): string;
@@ -61,6 +63,7 @@ export interface InitOutput {
     readonly import_tachibk_bytes: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly inspect_cbz_bytes: (a: number, b: number) => [number, number];
     readonly match_canonical_work: (a: number, b: number) => [number, number];
+    readonly pack_cbz_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
     readonly parse_s3_list_objects_keys: (a: number, b: number) => [number, number];
     readonly parse_webdav_hrefs: (a: number, b: number) => [number, number];
