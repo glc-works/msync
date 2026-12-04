@@ -1,0 +1,156 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ProfileSessionController, MsyncSyncClient, SuwayomiProvider, KomgaProvider } from "../src/index.mjs";
+
+function createFakeBridge() {
+  return {
+    addProfile(reqJson) {
+      const req = JSON.parse(reqJson);
+      const id = `prof_${req.registry.profiles.length + 1}`;
+      const next = {
+        profileId: id,
+        displayName: req.displayName,
+        authPolicy: req.pin ? "BIOMETRIC_OR_PIN" : "NONE",
+        isHidden: Boolean(req.isHidden),
+        nsfwPolicy: req.allowNsfw ? "ALLOW" : "BLOCK",
+        flagSecure: Boolean(req.flagSecure),
+        autoLockSeconds: req.autoLockSeconds || 0,
+        e2eEncryptedSync: Boolean(req.e2eEncryptedSync),
+        pinHash: req.pin ? `fake:${req.pin}` : null,
+      };
+      return JSON.stringify({
+        ok: true,
+        data: {
+          profileId: id,
+          registry: {
+            ...req.registry,
+            profiles: [...req.registry.profiles, next],
+          },
+        },
+      });
+    },
+    unlockProfileByPin(reqJson) {
+      const req = JSON.parse(reqJson);
+      const match = req.registry.profiles.find((p) => p.pinHash === `fake:${req.pin}`);
+      if (!match) {
+        return JSON.stringify({
+          ok: true,
+          data: { unlocked: false, registry: req.registry },
+        });
+      }
+      return JSON.stringify({
+        ok: true,
+        data: {
+          unlocked: true,
+          registry: { ...req.registry, activeProfileId: match.profileId },
+        },
+      });
+    },
+    encodeSyncOpsGzipBase64(opsJson) {
+      return JSON.stringify({ ok: true, data: Buffer.from(opsJson).toString("base64") });
+    },
+    encryptE2ePayloadBase64(_secret, _salt, b64) {
+      return JSON.stringify({ ok: true, data: Buffer.from(`MSE1:${b64}`).toString("base64") });
+    },
+  };
+}
+
+test("ProfileSessionController manages unlimited profiles, stealth PIN routing, privacy mode, and auto-lock", () => {
+  let privacyEnabled = false;
+  const session = new ProfileSessionController(createFakeBridge(), undefined, (enabled) => {
+    privacyEnabled = enabled;
+  });
+
+  assert.equal(session.activeSyncDevicesPrefix, "devices");
+
+  const studyId = session.addProfile({ displayName: "Raw JP", pin: "1122" });
+  const vaultId = session.addProfile({
+    displayName: "Private Vault",
+    isHidden: true,
+    allowNsfw: true,
+    flagSecure: true,
+    e2eEncryptedSync: true,
+    pin: "998877",
+  });
+
+  // Hidden profile does not appear in normal visible switcher
+  assert.equal(session.visibleProfiles.length, 2);
+  assert.equal(session.registry.profiles.length, 3);
+
+  // Unlocking hidden profile turns on privacy mode and uses isolated profile sync namespace
+  const unlocked = session.unlockByPin("998877");
+  assert.equal(unlocked.profileId, vaultId);
+  assert.equal(privacyEnabled, true);
+  assert.equal(session.activeSyncDevicesPrefix, `profiles/${vaultId}/devices`);
+
+  // Backgrounding auto-locks back to default profile and clears privacy mode
+  assert.equal(session.onAppBackground(), true);
+  assert.equal(session.activeProfile.profileId, "default");
+  assert.equal(privacyEnabled, false);
+
+  // Second custom profile unlocks cleanly via its own PIN
+  assert.equal(session.unlockByPin("1122").profileId, studyId);
+});
+
+test("MsyncSyncClient uploads single snapshot to root devices/ for default and encrypted .mse1 for private profile", async () => {
+  const calls = [];
+  const fakeFetch = async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body });
+    return { ok: true, status: 200 };
+  };
+
+  const client = new MsyncSyncClient({ bridge: createFakeBridge(), httpFetch: fakeFetch });
+
+  const head = await client.pushSingleSnapshot({
+    baseUrl: "https://dav.example.com/msync/",
+    authHeader: "Basic abc",
+    devicesPrefix: "profiles/prof_3/devices",
+    deviceId: "dev-harmony-1",
+    deviceName: "MatePad Pro",
+    ops: [{ opId: "1", type: "CHAPTER_PROGRESS" }],
+    headSeq: 5,
+    e2eOptions: { secret: "998877", saltHex: "0102030405060708090a0b0c0d0e0f10" },
+    nowMs: 1733300000000,
+  });
+
+  assert.equal(calls.length, 2);
+  assert.equal(
+    calls[0].url,
+    "https://dav.example.com/msync/profiles/prof_3/devices/dev-harmony-1/snapshot-5.json.gz.mse1",
+  );
+  assert.equal(
+    calls[1].url,
+    "https://dav.example.com/msync/profiles/prof_3/devices/dev-harmony-1/head.json",
+  );
+  assert.equal(head.snapshotFile, "snapshot-5.json.gz.mse1");
+});
+
+test("SuwayomiProvider and KomgaProvider normalize search responses", async () => {
+  const suwayomi = new SuwayomiProvider({
+    baseUrl: "http://192.168.1.10:4567",
+    httpFetch: async () => ({
+      ok: true,
+      json: async () => ({
+        hasNextPage: true,
+        mangaList: [{ id: 7, sourceId: 99, url: "/m/solo", title: "Solo Leveling", thumbnailUrl: "/t/7", genre: ["Action"] }],
+      }),
+    }),
+  });
+  const sRes = await suwayomi.searchManga(99, "solo");
+  assert.equal(sRes.hasNextPage, true);
+  assert.equal(sRes.items[0].thumbnailUrl, "http://192.168.1.10:4567/t/7");
+
+  const komga = new KomgaProvider({
+    baseUrl: "http://192.168.1.10:25600",
+    httpFetch: async () => ({
+      ok: true,
+      json: async () => ({
+        last: true,
+        content: [{ id: "ser-1", name: "Berserk", metadata: { title: "Berserk", genres: ["Seinen"], tags: ["Dark"] } }],
+      }),
+    }),
+  });
+  const kRes = await komga.searchSeries("berserk");
+  assert.equal(kRes.hasNextPage, false);
+  assert.equal(kRes.items[0].title, "Berserk");
+});

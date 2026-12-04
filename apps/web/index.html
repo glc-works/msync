@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MSync Web — Cross-Platform Manga Reader & Sync</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #0f1115; color: #f1f5f9; }
+      main { max-width: 720px; margin: 0 auto; }
+      .card { background: #181c24; border: 1px solid #262c3a; border-radius: 14px; padding: 1.25rem; margin-top: 1rem; }
+      code { background: #232938; padding: 0.15rem 0.4rem; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>MSync Web (PWA)</h1>
+      <p>
+        Browser client shell powered by <code>packages/core-ts</code> + <code>msync-wasm</code>
+        (compiled from <code>glc-works/msync-core</code>) and companion server providers (Suwayomi / Komga).
+      </p>
+      <div class="card">
+        <h2>Core Capabilities Wired in <code>packages/core-ts</code></h2>
+        <ul>
+          <li>Unlimited <em>N</em>-profile vault with Argon2id stealth PIN routing &amp; auto-lock</li>
+          <li>Mihon Sync v1 interoperability (<code>devices/</code> + isolated <code>profiles/&lt;id&gt;/devices/</code> + XChaCha20-Poly1305 E2E)</li>
+          <li>1-tap <code>.tachibk</code> import &amp; normalized EN/ID/romaji tag search via <code>msync-wasm</code></li>
+          <li>Suwayomi (1,000+ Keiyoushi extensions) &amp; Komga providers for CORS-free browser reading</li>
+        </ul>
+      </div>
+    </main>
+  </body>
+</html>

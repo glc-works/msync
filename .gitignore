@@ -1,0 +1,8 @@
+node_modules/
+dist/
+build/
+.hvigor/
+oh_modules/
+*.hap
+*.app
+.DS_Store
