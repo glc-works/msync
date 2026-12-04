@@ -31,6 +31,8 @@ export function match_canonical_work(request_json: string): string;
 
 export function parse_chapter_number(name: string, explicit_number?: number | null): string;
 
+export function parse_s3_list_objects_keys(xml: string): string;
+
 export function parse_webdav_hrefs(xml: string): string;
 
 export function read_cbz_entry_bytes(bytes: Uint8Array | number[], entry_name: string): Uint8Array;
@@ -60,6 +62,7 @@ export interface InitOutput {
     readonly inspect_cbz_bytes: (a: number, b: number) => [number, number];
     readonly match_canonical_work: (a: number, b: number) => [number, number];
     readonly parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly parse_s3_list_objects_keys: (a: number, b: number) => [number, number];
     readonly parse_webdav_hrefs: (a: number, b: number) => [number, number];
     readonly read_cbz_entry_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly recommend_tags: (a: number, b: number) => [number, number];
@@ -68,8 +71,19 @@ export interface InitOutput {
     readonly msync_add_profile: (a: number) => number;
     readonly msync_apply_sync_batch: (a: number) => number;
     readonly msync_canonicalize_tag: (a: number) => number;
+    readonly msync_decode_sync_ops_gzip_base64: (a: number) => number;
+    readonly msync_decrypt_e2e_payload_base64: (a: number, b: number, c: number) => number;
+    readonly msync_encode_sync_ops_gzip_base64: (a: number) => number;
+    readonly msync_encrypt_e2e_mse2_base64: (a: number, b: number) => number;
+    readonly msync_encrypt_e2e_payload_base64: (a: number, b: number, c: number) => number;
+    readonly msync_export_tachibk_base64: (a: number, b: bigint) => number;
     readonly msync_free_string: (a: number) => void;
     readonly msync_import_tachibk_base64: (a: number, b: number, c: bigint) => number;
+    readonly msync_inspect_cbz_base64: (a: number) => number;
+    readonly msync_parse_chapter_number: (a: number, b: number, c: number) => number;
+    readonly msync_parse_s3_list_objects_keys: (a: number) => number;
+    readonly msync_parse_webdav_hrefs: (a: number) => number;
+    readonly msync_read_cbz_entry_base64: (a: number, b: number) => number;
     readonly msync_recommend_tags: (a: number) => number;
     readonly msync_sign_s3_request: (a: number) => number;
     readonly msync_unlock_profile_by_pin: (a: number) => number;

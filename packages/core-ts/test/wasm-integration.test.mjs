@@ -103,11 +103,11 @@ test("Real Rust WASM + MsyncSyncClient: Gzip + XChaCha20-Poly1305 (.mse1) round-
     deviceName: "MSync Web PWA",
     ops,
     headSeq: 1,
-    e2eOptions: { secret: "top-secret-passphrase", saltHex },
+    e2eOptions: { secret: "top-secret-passphrase", saltHex, format: "mse1" },
     nowMs: 1733290001000,
   });
 
-  assert.equal(head.snapshotFile, "snapshot-1.json.gz.mse1");
+  assert.equal(head.snapshotFile, "snapshot-00000001.jsonl.gz.mse1");
   assert.equal(uploads.length, 2);
 
   // Verify MSE1 magic header & full decrypt + gunzip round-trip through Rust WASM
@@ -243,3 +243,137 @@ test("Real Rust WASM 2-way .tachibk export -> import round-trip & MSE2 Android E
   const decB64 = unwrapEnvelope(bridge.decryptE2ePayloadBase64("shared-passphrase", "", mse2B64));
   assert.equal(Buffer.from(decB64, "base64").toString("utf8"), "hello-android-mse2");
 });
+
+test("Real Rust WASM S3 SigV4 2-way MSE2 push + pull/merge and Android OpFileEntry objects", async () => {
+  const remoteObjects = new Map();
+  const baseUrl = "https://r2.example.com/my-bucket/msync";
+  const prefix = "profiles/prof_paired_99/devices";
+
+  const mockS3Fetch = async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    const parsed = new URL(url);
+    assert.ok(init.headers?.Authorization?.startsWith("AWS4-HMAC-SHA256 "), "Every S3 call must be SigV4 signed");
+    const key = parsed.pathname.replace(/^\/my-bucket\//, "");
+
+    if (method === "PUT") {
+      remoteObjects.set(key, init.body);
+      return { ok: true, status: 200 };
+    }
+    if (method === "GET" && parsed.searchParams.get("list-type") === "2") {
+      const listPrefix = parsed.searchParams.get("prefix") || "";
+      const entries = Array.from(remoteObjects.keys())
+        .filter((k) => k.startsWith(listPrefix))
+        .map((k) => `<Contents><Key>${k}</Key></Contents>`)
+        .join("");
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `<ListBucketResult>${entries}</ListBucketResult>`,
+      };
+    }
+    if (method === "GET") {
+      const data = remoteObjects.get(key);
+      if (!data) return { ok: false, status: 404 };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8")),
+        arrayBuffer: async () =>
+          data instanceof Uint8Array
+            ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+            : Buffer.from(data),
+      };
+    }
+    return { ok: false, status: 405 };
+  };
+
+  const client = new MsyncSyncClient({ bridge, httpFetch: mockS3Fetch });
+  const head = await client.pushSingleSnapshotS3({
+    baseUrl,
+    region: "auto",
+    accessKey: "AKIA_TEST",
+    secretKey: "SECRET_TEST",
+    devicesPrefix: prefix,
+    deviceId: "android-peer",
+    deviceName: "Android S3 Peer",
+    ops: [
+      {
+        opId: "op_s3_1",
+        deviceId: "android-peer",
+        seq: 1,
+        timestamp: 1733293000000,
+        type: "MANGA_FAVORITE",
+        manga: { source: 99, url: "/manga/solo-leveling" },
+        mangaMeta: { title: "Solo Leveling", status: 1, workId: "msw_sl", canonicalTags: ["action"] },
+        favorite: true,
+        favoriteAtMs: 1733293000000,
+      },
+    ],
+    headSeq: 1,
+    e2eOptions: { secret: "r2-vault-pass" },
+    nowMs: 1733293000000,
+  });
+
+  // Default E2E push must now produce .jsonl.gz.mse2 (interoperable with Android mihon-sync v0.21.3-sync.13+)
+  assert.ok(head.snapshotFile.endsWith(".jsonl.gz.mse2"), `Expected .mse2, got ${head.snapshotFile}`);
+
+  // Also inject an Android-style OpFileEntry object into head.opFiles to verify object-entry parsing
+  const deltaOp = [
+    {
+      opId: "op_s3_2",
+      deviceId: "android-peer",
+      seq: 2,
+      timestamp: 1733293005000,
+      type: "MANGA_FAVORITE",
+      manga: { source: 99, url: "/manga/tower-of-god" },
+      mangaMeta: { title: "Tower of God", status: 1, workId: "msw_tog", canonicalTags: ["fantasy"] },
+      favorite: true,
+      favoriteAtMs: 1733293005000,
+    },
+  ];
+  const deltaGzipB64 = unwrapEnvelope(bridge.encodeSyncOpsGzipBase64(JSON.stringify(deltaOp)));
+  const deltaMse2B64 = unwrapEnvelope(bridge.encryptE2eMse2Base64("r2-vault-pass", deltaGzipB64));
+  remoteObjects.set(`msync/${prefix}/android-peer/ops/00000002-00000002.jsonl.gz.mse2`, Buffer.from(deltaMse2B64, "base64"));
+  head.headSeq = 2;
+  head.opFiles = [{ file: "ops/00000002-00000002.jsonl.gz.mse2", startSeq: 2, endSeq: 2, count: 1 }];
+  remoteObjects.set(`msync/${prefix}/android-peer/head.json`, JSON.stringify(head));
+
+  const merged = await client.pullAndMergeS3Peers({
+    baseUrl,
+    region: "auto",
+    accessKey: "AKIA_TEST",
+    secretKey: "SECRET_TEST",
+    devicesPrefix: prefix,
+    localDeviceId: "web-local",
+    e2eOptions: { secret: "r2-vault-pass" },
+  });
+
+  assert.equal(merged.peersSynced.length, 1);
+  assert.equal(merged.totalApplied, 2);
+  const titles = Object.values(merged.state.manga).map((m) => m.meta.title).sort();
+  assert.deepEqual(titles, ["Solo Leveling", "Tower of God"]);
+});
+
+test("Real Rust WASM supports cross-device custom profileId pairing and rejects duplicates", () => {
+  const session = new ProfileSessionController(bridge);
+  const id = session.addProfile({
+    displayName: "Paired Android Vault",
+    profileId: "prof_android_sync_42",
+    pin: "4242",
+    isHidden: true,
+    allowNsfw: true,
+    e2eEncryptedSync: true,
+  });
+  assert.equal(id, "prof_android_sync_42");
+  const unlocked = session.unlockByPin("4242");
+  assert.equal(unlocked.profileId, "prof_android_sync_42");
+  assert.equal(session.activeSyncDevicesPrefix, "profiles/prof_android_sync_42/devices");
+
+  assert.throws(() => {
+    session.addProfile({
+      displayName: "Duplicate",
+      profileId: "prof_android_sync_42",
+    });
+  }, /Invalid or duplicate profileId/);
+});
+

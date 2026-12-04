@@ -48,6 +48,9 @@ export function createWasmBridge(mod) {
     parseWebdavHrefs(xml) {
       return mod.parse_webdav_hrefs(xml);
     },
+    parseS3ListObjectsKeys(xml) {
+      return mod.parse_s3_list_objects_keys(xml);
+    },
     importTachibkBytes(uint8Array, deviceId, nowMs = Date.now()) {
       return mod.import_tachibk_bytes(uint8Array, deviceId, nowMs);
     },

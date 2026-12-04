@@ -52,6 +52,9 @@ function createFakeBridge() {
     encryptE2ePayloadBase64(_secret, _salt, b64) {
       return JSON.stringify({ ok: true, data: Buffer.from(`MSE1:${b64}`).toString("base64") });
     },
+    encryptE2eMse2Base64(_secret, b64) {
+      return JSON.stringify({ ok: true, data: Buffer.from(`MSE2:${b64}`).toString("base64") });
+    },
   };
 }
 
@@ -92,7 +95,7 @@ test("ProfileSessionController manages unlimited profiles, stealth PIN routing, 
   assert.equal(session.unlockByPin("1122").profileId, studyId);
 });
 
-test("MsyncSyncClient uploads single snapshot to root devices/ for default and encrypted .mse1 for private profile", async () => {
+test("MsyncSyncClient uploads single snapshot to root devices/ for default and encrypted .mse2 for private profile", async () => {
   const calls = [];
   const fakeFetch = async (url, init) => {
     calls.push({ url, method: init.method, body: init.body });
@@ -116,13 +119,13 @@ test("MsyncSyncClient uploads single snapshot to root devices/ for default and e
   assert.equal(calls.length, 2);
   assert.equal(
     calls[0].url,
-    "https://dav.example.com/msync/profiles/prof_3/devices/dev-harmony-1/snapshot-5.json.gz.mse1",
+    "https://dav.example.com/msync/profiles/prof_3/devices/dev-harmony-1/snapshot-00000005.jsonl.gz.mse2",
   );
   assert.equal(
     calls[1].url,
     "https://dav.example.com/msync/profiles/prof_3/devices/dev-harmony-1/head.json",
   );
-  assert.equal(head.snapshotFile, "snapshot-5.json.gz.mse1");
+  assert.equal(head.snapshotFile, "snapshot-00000005.jsonl.gz.mse2");
 });
 
 test("SuwayomiProvider and KomgaProvider normalize search responses", async () => {

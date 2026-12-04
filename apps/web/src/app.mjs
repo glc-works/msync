@@ -599,12 +599,25 @@ function renderVault() {
   const active = state.session.activeProfile;
   const visible = state.session.visibleProfiles;
 
+  const copyProfileId = async (profileId) => {
+    try {
+      await navigator.clipboard.writeText(profileId);
+      showToast(`Copied Sync ID: ${profileId}`);
+    } catch {
+      prompt("Copy Sync Namespace ID:", profileId);
+    }
+  };
+
   for (const prof of visible) {
     const isActive = prof.profileId === active.profileId;
     const item = document.createElement("div");
     item.className = `profile-item${isActive ? " active" : ""}`;
     const lockBadge = prof.authPolicy === "NONE" ? "Open" : "PIN Locked";
-    const e2eBadge = prof.e2eEncryptedSync ? `<span class="tag-badge amber">E2E .mse1</span>` : "";
+    const e2eBadge = prof.e2eEncryptedSync ? `<span class="tag-badge amber">E2E .mse2</span>` : "";
+    const idRow =
+      prof.profileId !== "default"
+        ? `<div class="mono" style="font-size:11.5px; color:var(--ink-faint); margin-top:4px;">ID: ${escapeHtml(prof.profileId)}</div>`
+        : "";
     item.innerHTML = `
       <div>
         <div style="font-weight:600;">${escapeHtml(prof.displayName)}</div>
@@ -613,18 +626,24 @@ function renderVault() {
           <span class="tag-badge">${escapeHtml(prof.nsfwPolicy)}</span>
           ${e2eBadge}
         </div>
+        ${idRow}
       </div>
-      <div>
+      <div class="row" style="gap:6px;">
+        ${prof.profileId !== "default" ? `<button class="btn btn-sm btn-ghost" data-copy-id="${escapeHtml(prof.profileId)}">Copy ID</button>` : ""}
         ${
           isActive
             ? `<span class="tag-badge accent">Active</span>`
-            : `<button class="btn btn-sm">${prof.authPolicy === "NONE" ? "Switch" : "Unlock"}</button>`
+            : `<button class="btn btn-sm" data-switch-prof="1">${prof.authPolicy === "NONE" ? "Switch" : "Unlock"}</button>`
         }
       </div>
     `;
-    const btn = item.querySelector("button");
-    if (btn) {
-      btn.addEventListener("click", () => {
+    const copyBtn = item.querySelector("[data-copy-id]");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", () => copyProfileId(prof.profileId));
+    }
+    const switchBtn = item.querySelector("[data-switch-prof]");
+    if (switchBtn) {
+      switchBtn.addEventListener("click", () => {
         if (prof.authPolicy === "NONE") {
           state.session.switchToOpenProfile(prof.profileId);
           saveRegistry(state.session.registry);
@@ -638,7 +657,7 @@ function renderVault() {
     list.appendChild(item);
   }
 
-  // If currently inside a stealth hidden profile, show an ephemeral banner with Lock button
+  // If currently inside a stealth hidden profile, show an ephemeral banner with Copy ID & Lock buttons
   if (active.isHidden) {
     const stealthCard = document.createElement("div");
     stealthCard.className = "profile-item active";
@@ -648,11 +667,17 @@ function renderVault() {
         <div class="row" style="margin-top:4px; gap:6px;">
           <span class="tag-badge accent">Hidden Vault</span>
           <span class="tag-badge amber">Auto-locks on tab switch</span>
+          ${active.e2eEncryptedSync ? `<span class="tag-badge amber">E2E .mse2</span>` : ""}
         </div>
+        <div class="mono" style="font-size:11.5px; color:var(--ink-faint); margin-top:4px;">ID: ${escapeHtml(active.profileId)}</div>
       </div>
-      <button class="btn btn-sm" id="btn-lock-stealth-inline">Lock Now</button>
+      <div class="row" style="gap:6px;">
+        <button class="btn btn-sm btn-ghost" data-copy-stealth="1">Copy ID</button>
+        <button class="btn btn-sm" id="btn-lock-stealth-inline">Lock Now</button>
+      </div>
     `;
-    stealthCard.querySelector("button").addEventListener("click", lockToSafeProfile);
+    stealthCard.querySelector("[data-copy-stealth]").addEventListener("click", () => copyProfileId(active.profileId));
+    stealthCard.querySelector("#btn-lock-stealth-inline").addEventListener("click", lockToSafeProfile);
     list.prepend(stealthCard);
   }
 }
@@ -718,13 +743,33 @@ function submitPinUnlock() {
 }
 
 /* ---------- SYNC V1 ---------- */
+function updateSyncBackendFields() {
+  const backend = $("sync-backend").value;
+  $("sync-s3-region-wrap").hidden = backend !== "s3";
+  if (backend === "s3") {
+    $("sync-user-label").textContent = "Access Key ID";
+    $("sync-pass-label").textContent = "Secret Access Key";
+    $("sync-url").placeholder = "https://<account>.r2.cloudflarestorage.com/<bucket>/msync";
+  } else if (backend === "glc") {
+    $("sync-user-label").textContent = "Mailbox / Label (optional)";
+    $("sync-pass-label").textContent = "GLC Drive Bearer Token (gld_…)";
+    $("sync-url").placeholder = "https://drive.glcode.id/dav/mihon-sync";
+  } else {
+    $("sync-user-label").textContent = "Username";
+    $("sync-pass-label").textContent = "Password";
+    $("sync-url").placeholder = "https://dav.example.com/remote.php/dav/files/user/msync";
+  }
+}
+
 function hydrateSyncForm() {
   const cfg = loadProfileSyncConfig(getActiveProfile().profileId);
   $("sync-backend").value = cfg.backend || "webdav";
   $("sync-url").value = cfg.baseUrl || "";
+  $("sync-s3-region").value = cfg.s3Region || "auto";
   $("sync-user").value = cfg.username || "";
   $("sync-pass").value = cfg.password || "";
   $("sync-output").hidden = true;
+  updateSyncBackendFields();
 }
 
 function readSyncForm() {
@@ -733,39 +778,97 @@ function readSyncForm() {
     ...prev,
     backend: $("sync-backend").value,
     baseUrl: $("sync-url").value.trim(),
+    s3Region: $("sync-s3-region").value.trim() || "auto",
     username: $("sync-user").value.trim(),
     password: $("sync-pass").value,
   };
 }
 
+function buildWebdavAuthHeader(cfg) {
+  if (cfg.backend === "glc") {
+    const token = (cfg.password || "").trim();
+    return token ? `Bearer ${token}` : "";
+  }
+  return cfg.username ? `Basic ${btoa(`${cfg.username}:${cfg.password}`)}` : "";
+}
+
 function buildSnapshotOpsFromLibrary() {
+  const profileId = getActiveProfile().profileId;
   const works = getLibrary();
+  const progressMap = loadProfileProgress(profileId);
   const now = Date.now();
-  return works.map((w, idx) => {
+  const ops = [];
+  let seq = 0;
+
+  for (const w of works) {
     const primary = (w.sourceBindings || [])[0] || {};
-    return {
-      opId: `op_${now}_${idx}`,
+    const mangaRef = {
+      source: Number(primary.sourceId) || 0,
+      url: String(primary.url || `/work/${w.workId}`),
+    };
+    const mangaMeta = {
+      title: w.canonicalTitle,
+      thumbnailUrl: w.coverUrl || undefined,
+      author: w.author || undefined,
+      status: 0,
+      workId: w.workId,
+      externalIds: w.externalIds || undefined,
+      canonicalTags: w.canonicalTags || [],
+    };
+    seq += 1;
+    ops.push({
+      opId: `op_${now}_${seq}`,
       deviceId: state.deviceId,
-      seq: idx + 1,
+      seq,
       timestamp: now,
       type: "MANGA_FAVORITE",
-      manga: {
-        source: Number(primary.sourceId) || 0,
-        url: String(primary.url || `/work/${w.workId}`),
-      },
-      mangaMeta: {
-        title: w.canonicalTitle,
-        thumbnailUrl: w.coverUrl || undefined,
-        author: w.author || undefined,
-        status: 0,
-        workId: w.workId,
-        externalIds: w.externalIds || undefined,
-        canonicalTags: w.canonicalTags || [],
-      },
+      manga: mangaRef,
+      mangaMeta,
       favorite: true,
       favoriteAtMs: now,
-    };
-  });
+    });
+  }
+
+  for (const [chapterKey, entry] of Object.entries(progressMap)) {
+    if (!entry || typeof entry.page !== "number") continue;
+    const totalPages = Number(entry.total) || 0;
+    const isFinished = totalPages > 0 && entry.page + 1 >= totalPages;
+    const ts = Number(entry.updatedAt) || now;
+    const mangaRef = { source: 0, url: `/local/${chapterKey}` };
+    const mangaMeta = { title: chapterKey.replace(/\.(cbz|zip)$/i, ""), status: 0 };
+    const chapterMeta = { url: `/local/${chapterKey}`, name: chapterKey, chapterNumber: 1 };
+
+    seq += 1;
+    ops.push({
+      opId: `op_ch_${ts}_${seq}`,
+      deviceId: state.deviceId,
+      seq,
+      timestamp: ts,
+      type: "CHAPTER_PROGRESS",
+      manga: mangaRef,
+      mangaMeta,
+      chapter: chapterMeta,
+      read: isFinished,
+      bookmark: false,
+      lastPageRead: entry.page,
+    });
+
+    seq += 1;
+    ops.push({
+      opId: `op_hist_${ts}_${seq}`,
+      deviceId: state.deviceId,
+      seq,
+      timestamp: ts,
+      type: "HISTORY_UPSERT",
+      manga: mangaRef,
+      mangaMeta,
+      chapter: chapterMeta,
+      readAtMs: ts,
+      readDurationMs: 0,
+    });
+  }
+
+  return ops;
 }
 
 function runSyncDryRun() {
@@ -776,6 +879,7 @@ function runSyncDryRun() {
   const encoded = unwrapEnvelope(state.bridge.encodeSyncOpsGzipBase64(JSON.stringify(ops)));
   const out = {
     profile: active.profileId,
+    backend: cfg.backend,
     devicesPrefix: state.session.activeSyncDevicesPrefix,
     opsCount: ops.length,
     gzipBase64Bytes: encoded.length,
@@ -783,13 +887,9 @@ function runSyncDryRun() {
 
   if (active.e2eEncryptedSync || $("sync-e2e-secret").value) {
     const secret = $("sync-e2e-secret").value || "demo-passphrase";
-    const encrypted = unwrapEnvelope(
-      state.bridge.encryptE2ePayloadBase64(secret, cfg.e2eSaltHex, encoded),
-    );
-    const decrypted = unwrapEnvelope(
-      state.bridge.decryptE2ePayloadBase64(secret, cfg.e2eSaltHex, encrypted),
-    );
-    out.e2eEnvelope = "MSE1 (XChaCha20-Poly1305)";
+    const encrypted = unwrapEnvelope(state.bridge.encryptE2eMse2Base64(secret, encoded));
+    const decrypted = unwrapEnvelope(state.bridge.decryptE2ePayloadBase64(secret, "", encrypted));
+    out.e2eEnvelope = "MSE2 (PBKDF2-SHA256 120k + AES-256-GCM, Android mihon-sync compatible)";
     out.e2eCiphertextBase64Bytes = encrypted.length;
     out.roundTripVerified = decrypted === encoded;
   }
@@ -831,7 +931,7 @@ async function pushSyncSnapshot() {
   const active = getActiveProfile();
   const cfg = readSyncForm();
   if (!cfg.baseUrl) {
-    showToast("Enter a WebDAV or S3 endpoint URL first.");
+    showToast("Enter a WebDAV, GLC Drive, or S3 endpoint URL first.");
     return;
   }
   const e2eSecret = $("sync-e2e-secret").value;
@@ -839,25 +939,43 @@ async function pushSyncSnapshot() {
     showToast("This private profile requires an E2E passphrase before syncing.");
     return;
   }
-  const authHeader = cfg.username ? `Basic ${btoa(`${cfg.username}:${cfg.password}`)}` : "";
   const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: window.fetch.bind(window) });
+  const e2eOptions =
+    active.e2eEncryptedSync || e2eSecret
+      ? { secret: e2eSecret, format: "mse2", saltHex: cfg.e2eSaltHex }
+      : null;
   try {
     const nextSeq = (cfg.headSeq || 0) + 1;
-    const head = await client.pushSingleSnapshot({
-      baseUrl: cfg.baseUrl,
-      authHeader,
-      devicesPrefix: state.session.activeSyncDevicesPrefix,
-      deviceId: state.deviceId,
-      deviceName: "MSync Web PWA",
-      ops: buildSnapshotOpsFromLibrary(),
-      headSeq: nextSeq,
-      e2eOptions: active.e2eEncryptedSync ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null,
-    });
+    const ops = buildSnapshotOpsFromLibrary();
+    const head =
+      cfg.backend === "s3"
+        ? await client.pushSingleSnapshotS3({
+            baseUrl: cfg.baseUrl,
+            region: cfg.s3Region || "auto",
+            accessKey: cfg.username,
+            secretKey: cfg.password,
+            devicesPrefix: state.session.activeSyncDevicesPrefix,
+            deviceId: state.deviceId,
+            deviceName: "MSync Web PWA",
+            ops,
+            headSeq: nextSeq,
+            e2eOptions,
+          })
+        : await client.pushSingleSnapshot({
+            baseUrl: cfg.baseUrl,
+            authHeader: buildWebdavAuthHeader(cfg),
+            devicesPrefix: state.session.activeSyncDevicesPrefix,
+            deviceId: state.deviceId,
+            deviceName: "MSync Web PWA",
+            ops,
+            headSeq: nextSeq,
+            e2eOptions,
+          });
     cfg.headSeq = nextSeq;
     saveProfileSyncConfig(active.profileId, cfg);
     $("sync-output").textContent = JSON.stringify(head, null, 2);
     $("sync-output").hidden = false;
-    showToast(`Pushed snapshot #${nextSeq}`);
+    showToast(`Pushed snapshot #${nextSeq} (${head.snapshotFile})`);
   } catch (err) {
     $("sync-output").textContent = `Push failed: ${err.message}`;
     $("sync-output").hidden = false;
@@ -870,25 +988,49 @@ async function pullSyncPeers() {
   const active = getActiveProfile();
   const cfg = readSyncForm();
   if (!cfg.baseUrl) {
-    showToast("Enter a WebDAV endpoint URL first.");
+    showToast("Enter a WebDAV, GLC Drive, or S3 endpoint URL first.");
     return;
   }
   const e2eSecret = $("sync-e2e-secret").value;
-  const authHeader = cfg.username ? `Basic ${btoa(`${cfg.username}:${cfg.password}`)}` : "";
   const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: window.fetch.bind(window) });
+  const e2eOptions = e2eSecret ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null;
   try {
-    const merged = await client.pullAndMergeWebdavPeers({
-      baseUrl: cfg.baseUrl,
-      authHeader,
-      devicesPrefix: state.session.activeSyncDevicesPrefix,
-      localDeviceId: state.deviceId,
-      e2eOptions: e2eSecret ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null,
-    });
+    const merged =
+      cfg.backend === "s3"
+        ? await client.pullAndMergeS3Peers({
+            baseUrl: cfg.baseUrl,
+            region: cfg.s3Region || "auto",
+            accessKey: cfg.username,
+            secretKey: cfg.password,
+            devicesPrefix: state.session.activeSyncDevicesPrefix,
+            localDeviceId: state.deviceId,
+            e2eOptions,
+          })
+        : await client.pullAndMergeWebdavPeers({
+            baseUrl: cfg.baseUrl,
+            authHeader: buildWebdavAuthHeader(cfg),
+            devicesPrefix: state.session.activeSyncDevicesPrefix,
+            localDeviceId: state.deviceId,
+            e2eOptions,
+          });
 
-    // Merge newly discovered favorite manga into active profile library
+    // Merge newly discovered favorites AND apply remote unfavorites into active profile library
     const existing = getLibrary();
-    const existingIds = new Set(existing.map((w) => w.workId));
-    const nextLibrary = [...existing];
+    const removedKeys = new Set();
+    for (const mangaState of Object.values(merged.state?.manga || {})) {
+      if (mangaState.favorite === false && mangaState.manga) {
+        removedKeys.add(`${mangaState.manga.source}|${mangaState.manga.url}`);
+      }
+    }
+    const kept = existing.filter((w) => {
+      const primary = (w.sourceBindings || [])[0];
+      if (!primary) return true;
+      return !removedKeys.has(`${Number(primary.sourceId) || 0}|${String(primary.url || "")}`);
+    });
+    const removedCount = existing.length - kept.length;
+
+    const existingIds = new Set(kept.map((w) => w.workId));
+    const nextLibrary = [...kept];
     let added = 0;
     for (const mangaState of Object.values(merged.state?.manga || {})) {
       if (!mangaState.favorite || !mangaState.meta?.title) continue;
@@ -906,24 +1048,49 @@ async function pullSyncPeers() {
       });
       added += 1;
     }
-    if (added > 0) {
+    if (added > 0 || removedCount > 0) {
       setLibrary(nextLibrary);
       renderLibrary();
     }
 
+    // Merge pulled chapter reading progress into local profile progress store
+    const localProgress = loadProfileProgress(active.profileId);
+    let progressMerged = 0;
+    for (const chState of Object.values(merged.state?.chapters || {})) {
+      const chapterName = chState.chapter?.name || chState.chapter?.url;
+      if (!chapterName) continue;
+      const prev = localProgress[chapterName];
+      const remoteTs = Number(chState.updatedAt) || 0;
+      if (!prev || remoteTs >= (Number(prev.updatedAt) || 0)) {
+        localProgress[chapterName] = {
+          page: Number(chState.lastPageRead) || 0,
+          total: prev?.total || 0,
+          read: Boolean(chState.read),
+          updatedAt: remoteTs || Date.now(),
+        };
+        progressMerged += 1;
+      }
+    }
+    if (progressMerged > 0) {
+      saveProfileProgress(active.profileId, localProgress);
+    }
+
     $("sync-output").textContent = JSON.stringify(
       {
+        backend: cfg.backend,
         peersSynced: merged.peersSynced,
         appliedOps: merged.totalApplied,
         skippedStale: merged.skippedStale,
         skippedTombstoned: merged.skippedTombstoned,
         addedToLibrary: added,
+        removedFromLibrary: removedCount,
+        progressMerged,
       },
       null,
       2,
     );
     $("sync-output").hidden = false;
-    showToast(`Merged ${merged.peersSynced.length} peer(s) (+${added} titles)`);
+    showToast(`Merged ${merged.peersSynced.length} peer(s) (+${added} titles, ${progressMerged} progress)`);
   } catch (err) {
     $("sync-output").textContent = `Pull failed: ${err.message}`;
     $("sync-output").hidden = false;
@@ -1226,6 +1393,7 @@ function bindEvents() {
   $("btn-open-create-profile").addEventListener("click", () => {
     $("create-profile-error").hidden = true;
     $("new-prof-name").value = "";
+    $("new-prof-id").value = "";
     $("new-prof-pin").value = "";
     $("modal-create-profile").classList.add("open");
   });
@@ -1235,6 +1403,7 @@ function bindEvents() {
   $("btn-submit-create-profile").addEventListener("click", () => {
     if (!state.session) return;
     const displayName = $("new-prof-name").value.trim();
+    const customProfileId = $("new-prof-id").value.trim();
     const pin = $("new-prof-pin").value.trim();
     const nsfwPolicy = $("new-prof-nsfw").value;
     const isHidden = $("new-prof-hidden").checked;
@@ -1252,8 +1421,9 @@ function bindEvents() {
     }
 
     try {
-      state.session.addProfile({
+      const createdId = state.session.addProfile({
         displayName,
+        ...(customProfileId ? { profileId: customProfileId } : {}),
         pin: pin || null,
         allowNsfw: nsfwPolicy !== "BLOCK",
         isHidden,
@@ -1264,7 +1434,11 @@ function bindEvents() {
       saveRegistry(state.session.registry);
       $("modal-create-profile").classList.remove("open");
       renderVault();
-      showToast(isHidden ? "Stealth profile created (hidden from list)" : `Created profile "${displayName}"`);
+      showToast(
+        isHidden
+          ? `Stealth profile created (ID: ${createdId})`
+          : `Created profile "${displayName}" (${createdId})`,
+      );
     } catch (err) {
       $("create-profile-error").textContent = err.message;
       $("create-profile-error").hidden = false;
@@ -1303,6 +1477,7 @@ function bindEvents() {
   });
 
   // Sync events
+  $("sync-backend").addEventListener("change", updateSyncBackendFields);
   $("btn-sync-save").addEventListener("click", () => {
     saveProfileSyncConfig(getActiveProfile().profileId, readSyncForm());
     showToast("Sync settings saved for active profile");

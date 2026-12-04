@@ -252,32 +252,37 @@
             <div class="panel stack">
               <div>
                 <h2>Sync v1 (Mihon-Sync Compatible)</h2>
-                <p class="muted">Active namespace: <code id="sync-namespace-display">devices/</code>. Private profiles automatically encrypt snapshots with <code>XChaCha20-Poly1305</code> (<code>.mse1</code>).</p>
+                <p class="muted">Active namespace: <code id="sync-namespace-display">devices/</code>. Private profiles automatically encrypt snapshots with <code>MSE2</code> (<code>AES-256-GCM</code>, interoperable with Android <code>mihon-sync</code>).</p>
               </div>
               <div class="field">
                 <label for="sync-backend">Backend</label>
                 <select class="select" id="sync-backend">
                   <option value="webdav">WebDAV (Nextcloud / OwnCloud / Koofr)</option>
-                  <option value="s3">S3 / Cloudflare R2 (SigV4 in Rust WASM)</option>
+                  <option value="glc">GLC Drive (Bearer Token WebDAV)</option>
+                  <option value="s3">S3 / Cloudflare R2 / MinIO (SigV4 in Rust WASM)</option>
                 </select>
               </div>
               <div class="field">
                 <label for="sync-url">Base Endpoint URL</label>
                 <input class="input" id="sync-url" placeholder="https://dav.example.com/remote.php/dav/files/user/msync" />
               </div>
+              <div class="field" id="sync-s3-region-wrap" hidden>
+                <label for="sync-s3-region">S3 Region</label>
+                <input class="input" id="sync-s3-region" placeholder="auto (Cloudflare R2) or us-east-1" value="auto" />
+              </div>
               <div class="row">
                 <div class="field" style="flex:1;">
-                  <label for="sync-user">Username / Access Key</label>
+                  <label for="sync-user" id="sync-user-label">Username / Access Key</label>
                   <input class="input" id="sync-user" autocomplete="off" />
                 </div>
                 <div class="field" style="flex:1;">
-                  <label for="sync-pass">Password / Secret Key</label>
+                  <label for="sync-pass" id="sync-pass-label">Password / Secret Key / Bearer Token</label>
                   <input class="input" id="sync-pass" type="password" autocomplete="off" />
                 </div>
               </div>
               <div class="field" id="sync-e2e-wrap">
                 <label for="sync-e2e-secret">E2E Encryption Passphrase (required for Private/NSFW profiles)</label>
-                <input class="input" id="sync-e2e-secret" type="password" placeholder="Never leaves your device" />
+                <input class="input" id="sync-e2e-secret" type="password" placeholder="Must match Android mihon-sync profile passphrase" />
               </div>
               <div class="row">
                 <button class="btn" id="btn-sync-save">Save Settings</button>
@@ -356,6 +361,10 @@
         <input class="input" id="new-prof-name" placeholder="e.g. Private Vault, Manhwa, Work…" />
       </div>
       <div class="field">
+        <label for="new-prof-id">Sync Namespace ID (optional — paste from Android/other device to pair)</label>
+        <input class="input mono" id="new-prof-id" placeholder="Leave blank to auto-generate (e.g. prof_a1b2c3d4e5f6)" />
+      </div>
+      <div class="field">
         <label for="new-prof-pin">PIN (4–12 digits, optional for open profile)</label>
         <input class="input" id="new-prof-pin" type="password" inputmode="numeric" placeholder="e.g. 2580" />
       </div>
@@ -372,7 +381,7 @@
       </label>
       <label class="row" style="font-size:13.5px; cursor:pointer;">
         <input type="checkbox" id="new-prof-e2e" checked />
-        <span>Enable E2E Encrypted Sync (<code>.mse1</code> XChaCha20-Poly1305)</span>
+        <span>Enable E2E Encrypted Sync (<code>.mse2</code> AES-256-GCM, Android compatible)</span>
       </label>
       <div id="create-profile-error" style="color:var(--accent); font-size:13px;" hidden></div>
       <button class="btn btn-primary" id="btn-submit-create-profile">Create Profile</button>
