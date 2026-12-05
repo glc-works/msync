@@ -24,6 +24,8 @@ jobs:
           mkdir -p _site/apps _site/packages/core-ts
           cp -r apps/web _site/apps/web
           cp -r packages/core-ts/src _site/packages/core-ts/src
+          cp apps/web/privacy.html _site/privacy.html
+          cp apps/web/icon.svg _site/icon.svg
           cat > _site/index.html <<'EOF'
           <!DOCTYPE html>
           <html lang="en">
