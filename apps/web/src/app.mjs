@@ -3182,6 +3182,8 @@ function bindEvents() {
   });
 
   // Profile & Stealth PIN events
+  $("btn-open-downloads")?.addEventListener("click", () => $("modal-downloads")?.classList.add("open"));
+  $("btn-close-downloads")?.addEventListener("click", () => $("modal-downloads")?.classList.remove("open"));
   $("btn-open-pin-pad").addEventListener("click", openPinModal);
   $("btn-pin-topbar").addEventListener("click", openPinModal);
   $("btn-vault-pin-pad").addEventListener("click", openPinModal);

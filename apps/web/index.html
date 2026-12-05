@@ -69,6 +69,7 @@
           <span class="page-count" id="topbar-subtitle"></span>
         </div>
         <div class="topbar-actions">
+          <button class="btn btn-sm" id="btn-open-downloads">Get Apps</button>
           <button class="btn btn-sm" id="btn-quick-lock" hidden>Lock Vault</button>
           <button class="btn btn-sm" id="btn-pin-topbar">PIN Unlock</button>
           <button class="btn btn-sm btn-ghost" id="btn-theme-toggle" title="Toggle Paper / Charcoal theme">Paper</button>
@@ -521,6 +522,56 @@
           <button class="btn btn-sm" id="btn-detail-split" hidden>Split Merged Sources</button>
         </div>
         <button class="btn btn-primary btn-sm" id="btn-detail-open-reader">Open CBZ Reader</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Download Apps by Device Modal -->
+  <div class="backdrop" id="modal-downloads" role="dialog" aria-modal="true" aria-labelledby="downloads-title">
+    <div class="modal modal-wide stack">
+      <div class="row-between">
+        <div>
+          <h3 id="downloads-title">Download MSync by Device</h3>
+          <div class="muted" style="font-size:12.5px;">All clients share the exact same Sync v1 &amp; MSE2 E2E encryption protocol and Portable Non-APK BYOR plugins.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btn-close-downloads">Close</button>
+      </div>
+      <div class="profile-list">
+        <div class="profile-item">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:14px;">Android / Huawei EMUI — Clean Native MSync</div>
+            <div class="muted" style="font-size:12.5px;"><code>id.glcode.msync</code> · ~1.8 MB · Only 2 permissions (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>) · Zero APK-installer / Tachiyomi code · AppGallery ready.</div>
+          </div>
+          <a class="btn btn-primary btn-sm" href="https://github.com/glc-works/msync/releases/download/android-v0.1.0/msync-android-v0.1.0.apk" target="_blank" rel="noopener">Download APK</a>
+        </div>
+        <div class="profile-item">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:14px;">Android Full — Mihon Sync (APK Extensions + Portable)</div>
+            <div class="muted" style="font-size:12.5px;"><code>id.glcode.mihonsync</code> · Full Keiyoushi <code>.apk</code> extensions + Portable Non-APK BYOR plugins + No-GMS &amp; Clean variants.</div>
+          </div>
+          <a class="btn btn-sm" href="https://glc-works.github.io/mihon-sync/" target="_blank" rel="noopener">Landing Page</a>
+        </div>
+        <div class="profile-item">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:14px;">Web PWA (iOS, iPadOS, HarmonyOS, Browser)</div>
+            <div class="muted" style="font-size:12.5px;">You are running it now! Tap <strong>Share → Add to Home Screen</strong> (or browser menu → Install App) for offline Rust WASM access.</div>
+          </div>
+          <span class="tag-badge sage">Active</span>
+        </div>
+        <div class="profile-item">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:14px;">Desktop CLI &amp; Tauri App (Windows / macOS / Linux)</div>
+            <div class="muted" style="font-size:12.5px;">CORS-free native HTTP for BYOR plugins, Suwayomi/Komga, and <code>msync</code> CBZ compactor &amp; repo signing CLI.</div>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/glc-works/msync-core/releases" target="_blank" rel="noopener">Releases</a>
+        </div>
+        <div class="profile-item">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:14px;">Community Plugin Repo Template (BYOR)</div>
+            <div class="muted" style="font-size:12.5px;">Fork or click <em>Use this template</em> to publish your own Ed25519-signed non-APK <code>index.json</code> on GitHub Pages.</div>
+          </div>
+          <a class="btn btn-sm" href="https://github.com/glc-works/msync-plugin-repo-template" target="_blank" rel="noopener">Template Repo</a>
+        </div>
       </div>
     </div>
   </div>

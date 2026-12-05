@@ -6,10 +6,15 @@ on:
     paths:
       - "apps/android/**"
       - ".github/workflows/android-release.yml"
+    tags:
+      - "android-v*"
   pull_request:
     paths:
       - "apps/android/**"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   android:
@@ -24,17 +29,64 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Decode release keystore (if configured)
+        shell: bash
+        env:
+          MSYNC_KEYSTORE_BASE64: ${{ secrets.MSYNC_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$MSYNC_KEYSTORE_BASE64" ]; then
+            echo "$MSYNC_KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/msync-release.keystore"
+            echo "MSYNC_KEYSTORE_PATH=${{ runner.temp }}/msync-release.keystore" >> "$GITHUB_ENV"
+          fi
       - name: Run JVM unit tests & assemble APKs
+        env:
+          MSYNC_KEYSTORE_PASSWORD: ${{ secrets.MSYNC_KEYSTORE_PASSWORD }}
+          MSYNC_KEY_ALIAS: ${{ secrets.MSYNC_KEY_ALIAS }}
+          MSYNC_KEY_PASSWORD: ${{ secrets.MSYNC_KEY_PASSWORD }}
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
       - name: Audit merged Release manifest permissions
         run: |
           MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
           grep "uses-permission" "$MANIFEST" || true
           ! grep -E "REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|WRITE_EXTERNAL_STORAGE|shizuku" "$MANIFEST"
+      - name: Prepare release APK asset
+        id: pkg
+        shell: bash
+        run: |
+          mkdir -p dist
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != android-v* ]]; then
+            TAG="android-v0.1.0"
+          fi
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            APK_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
+          OUT_APK="dist/msync-${TAG}.apk"
+          cp "$APK_SRC" "$OUT_APK"
+          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: msync-android-apks
           path: |
+            apps/android/dist/*
             apps/android/app/build/outputs/apk/debug/*.apk
-            apps/android/app/build/outputs/apk/release/*.apk
+      - name: Publish GitHub Release on android-v* tag
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag }}"
+          NOTES="Clean native Android client (**id.glcode.msync**, ~1.8 MB R8 APK) designed for **Huawei EMUI / AppGallery & Google Play**:
+          - Zero \`eu.kanade.tachiyomi.*\` code, zero \`PathClassLoader\`, zero \`Shizuku\`, zero Google Play Services
+          - Only 2 permissions: \`INTERNET\` and \`ACCESS_NETWORK_STATE\`
+          - Portable Non-APK BYOR plugin repos (Ed25519 + SHA-256 verified), local \`.cbz\` reader (SAF), Stealth Multi-Profile Vault, and cross-platform MSE2 Sync v1"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "MSync Android ${TAG}" --notes "$NOTES"
+          fi
