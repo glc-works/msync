@@ -71,6 +71,20 @@ export function saveProfileWorkEvents(profileId, events) {
   writeJson(`msync.v1.profile.${profileId}.workEvents`, events);
 }
 
+export function loadProfileReaderPrefs(profileId) {
+  return readJson(`msync.v1.profile.${profileId}.readerPrefs`, {
+    dimPercent: 0,
+    tint: "none",
+    autoCropMargins: false,
+    tapZone: "default",
+    preloadNextChapter: true,
+  });
+}
+
+export function saveProfileReaderPrefs(profileId, prefs) {
+  writeJson(`msync.v1.profile.${profileId}.readerPrefs`, prefs);
+}
+
 export function loadProfileSyncConfig(profileId) {
   return readJson(`msync.v1.profile.${profileId}.syncConfig`, {
     backend: "webdav",

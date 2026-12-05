@@ -719,6 +719,33 @@ code, pre, .mono {
   max-width: 49%;
 }
 
+.reader-color-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  transition: background 0.15s ease;
+}
+
+.reader-crop-margins img {
+  clip-path: inset(2% 4% 2% 4%);
+  transform: scale(1.06);
+  transform-origin: center center;
+}
+
+.reader-prefs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--hairline);
+  font-size: 12.5px;
+}
+
 .reader-scrubber {
   display: flex;
   align-items: center;

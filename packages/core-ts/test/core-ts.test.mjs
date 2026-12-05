@@ -261,3 +261,99 @@ test("KomgaProvider lists books and book page URLs", async () => {
     "http://192.168.1.10:25600/api/v1/books/book-1/pages/2",
   ]);
 });
+
+test("GlcOAuthPkceClient performs RFC 7636 PKCE S256, rejects CSRF state mismatch, rotates refresh tokens, and revokes", async () => {
+  const { GlcOAuthPkceClient, computePkceS256Challenge } = await import("../src/index.mjs");
+  const tokenCalls = [];
+  const client = new GlcOAuthPkceClient({
+    httpFetch: async (url, init) => {
+      tokenCalls.push({ url, body: init.body });
+      if (url.endsWith("/oauth/token") && init.body.includes("grant_type=authorization_code")) {
+        return {
+          ok: true,
+          json: async () => ({
+            access_token: "gld_access_1",
+            refresh_token: "gld_refresh_1",
+            expires_in: 1800,
+          }),
+        };
+      }
+      if (url.endsWith("/oauth/token") && init.body.includes("grant_type=refresh_token")) {
+        return {
+          ok: true,
+          json: async () => ({
+            access_token: "gld_access_2",
+            refresh_token: "gld_refresh_2",
+            expires_in: 1800,
+          }),
+        };
+      }
+      if (url.endsWith("/oauth/revoke")) {
+        return { ok: true, status: 200 };
+      }
+      return { ok: false, status: 400 };
+    },
+  });
+
+  const authReq = await client.createAuthorizationRequest({
+    redirectUri: "https://glc-works.github.io/msync/apps/web/",
+  });
+  const parsedUrl = new URL(authReq.authorizeUrl);
+  assert.equal(parsedUrl.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(
+    parsedUrl.searchParams.get("code_challenge"),
+    await computePkceS256Challenge(authReq.codeVerifier),
+  );
+
+  // CSRF state mismatch MUST fail closed
+  await assert.rejects(
+    () =>
+      client.exchangeAuthorizationCode({
+        code: "auth-code-1",
+        returnedState: "tampered-state",
+        expectedState: authReq.state,
+        codeVerifier: authReq.codeVerifier,
+        redirectUri: authReq.redirectUri,
+      }),
+    /state mismatch/i,
+  );
+
+  const tokens = await client.exchangeAuthorizationCode({
+    code: "auth-code-1",
+    returnedState: authReq.state,
+    expectedState: authReq.state,
+    codeVerifier: authReq.codeVerifier,
+    redirectUri: authReq.redirectUri,
+  });
+  assert.equal(tokens.accessToken, "gld_access_1");
+  assert.equal(tokens.refreshToken, "gld_refresh_1");
+
+  const rotated = await client.refreshTokens({ refreshToken: tokens.refreshToken });
+  assert.equal(rotated.accessToken, "gld_access_2");
+  assert.equal(rotated.refreshToken, "gld_refresh_2");
+
+  const revoked = await client.revokeToken({ token: rotated.refreshToken });
+  assert.equal(revoked, true);
+  assert.equal(tokenCalls.length, 3);
+});
+
+test("readerPrefs resolves custom tap zones and computes night dim + tint overlay safely", async () => {
+  const { resolveTapAction, computeReaderOverlayStyle, normalizeReaderPrefs } = await import(
+    "../../../apps/web/src/readerPrefs.mjs"
+  );
+
+  assert.equal(resolveTapAction({ tapZone: "disabled", mode: "rtl", relX: 0.1, relY: 0.5 }), "none");
+  assert.equal(resolveTapAction({ tapZone: "default", mode: "rtl", relX: 0.2, relY: 0.5 }), "next");
+  assert.equal(resolveTapAction({ tapZone: "default", mode: "ltr", relX: 0.2, relY: 0.5 }), "prev");
+  assert.equal(resolveTapAction({ tapZone: "edge", mode: "rtl", relX: 0.5, relY: 0.5 }), "none");
+  assert.equal(resolveTapAction({ tapZone: "l_shaped", mode: "rtl", relX: 0.5, relY: 0.1 }), "prev");
+  assert.equal(resolveTapAction({ tapZone: "l_shaped", mode: "rtl", relX: 0.5, relY: 0.9 }), "next");
+  assert.equal(resolveTapAction({ tapZone: "kindle", mode: "rtl", relX: 0.1, relY: 0.5 }), "prev");
+  assert.equal(resolveTapAction({ tapZone: "kindle", mode: "rtl", relX: 0.8, relY: 0.5 }), "next");
+
+  const clamped = normalizeReaderPrefs({ dimPercent: 999, tint: "sepia", autoCropMargins: true });
+  assert.equal(clamped.dimPercent, 75);
+  const overlay = computeReaderOverlayStyle(clamped);
+  assert.equal(overlay.visible, true);
+  assert.equal(overlay.mixBlendMode, "multiply");
+});

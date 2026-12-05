@@ -121,8 +121,45 @@
               </select>
               <button class="btn btn-sm" id="btn-reader-prev" disabled>Prev</button>
               <button class="btn btn-sm" id="btn-reader-next" disabled>Next</button>
+              <button class="btn btn-sm" id="btn-reader-prev-ch" hidden>Prev Ch</button>
+              <button class="btn btn-sm" id="btn-reader-next-ch" hidden>Next Ch</button>
               <button class="btn btn-sm" id="btn-reader-fullscreen">Fullscreen</button>
             </div>
+          </div>
+
+          <div class="reader-prefs-bar" id="reader-prefs-bar" aria-label="Reader Ergonomics">
+            <label class="row" style="gap:6px;">
+              <span>Dim</span>
+              <input type="range" id="reader-dim" min="0" max="75" value="0" style="width:84px;" />
+              <span class="mono" id="reader-dim-val">0%</span>
+            </label>
+            <label class="row" style="gap:6px;">
+              <span>Filter</span>
+              <select class="select" id="reader-tint" style="width:auto; padding:4px 8px; font-size:12.5px;">
+                <option value="none">None</option>
+                <option value="sepia">Sepia Paper</option>
+                <option value="warm">Warm Night</option>
+                <option value="cool">Cool Dim</option>
+              </select>
+            </label>
+            <label class="row" style="gap:6px;">
+              <span>Tap Zones</span>
+              <select class="select" id="reader-tap-zone" style="width:auto; padding:4px 8px; font-size:12.5px;">
+                <option value="default">Default (Half)</option>
+                <option value="l_shaped">L-Shaped</option>
+                <option value="kindle">Kindle</option>
+                <option value="edge">Edge Only</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            </label>
+            <label class="row" style="gap:6px; cursor:pointer;">
+              <input type="checkbox" id="reader-crop" />
+              <span>Auto-Crop Margins</span>
+            </label>
+            <label class="row" style="gap:6px; cursor:pointer;">
+              <input type="checkbox" id="reader-preload" checked />
+              <span>Preload Next Ch</span>
+            </label>
           </div>
 
           <div class="reader-stage" id="reader-stage">
@@ -275,9 +312,14 @@
                 <label for="sync-backend">Backend</label>
                 <select class="select" id="sync-backend">
                   <option value="webdav">WebDAV (Nextcloud / OwnCloud / Koofr)</option>
-                  <option value="glc">GLC Drive (Bearer Token WebDAV)</option>
+                  <option value="glc">GLC Drive (OAuth2/PKCE or Bearer Token)</option>
                   <option value="s3">S3 / Cloudflare R2 / MinIO (SigV4 in Rust WASM)</option>
                 </select>
+              </div>
+              <div class="row" id="sync-glc-oauth-wrap" style="gap:8px;" hidden>
+                <button class="btn btn-primary btn-sm" id="btn-glc-oauth-signin">Sign in with GLC Drive (OAuth2 / PKCE)</button>
+                <button class="btn btn-sm" id="btn-glc-oauth-signout" hidden>Sign Out &amp; Revoke</button>
+                <span class="muted" id="glc-oauth-status" style="font-size:12px;"></span>
               </div>
               <div class="field">
                 <label for="sync-url">Base Endpoint URL</label>

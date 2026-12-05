@@ -3,8 +3,15 @@ import {
   MsyncSyncClient,
   SuwayomiProvider,
   KomgaProvider,
+  GlcOAuthPkceClient,
+  DEFAULT_GLC_OAUTH_CONFIG,
 } from "../../../packages/core-ts/src/index.mjs";
 import { loadMsyncWasm, unwrapEnvelope } from "./wasmBridge.mjs";
+import {
+  normalizeReaderPrefs,
+  resolveTapAction,
+  computeReaderOverlayStyle,
+} from "./readerPrefs.mjs";
 import {
   getOrCreateDeviceId,
   loadTheme,
@@ -17,6 +24,8 @@ import {
   saveProfileProgress,
   loadProfileWorkEvents,
   saveProfileWorkEvents,
+  loadProfileReaderPrefs,
+  saveProfileReaderPrefs,
   loadProfileSyncConfig,
   saveProfileSyncConfig,
   loadProviderConfig,
@@ -37,6 +46,52 @@ const VIEW_TITLES = {
   vault: "Vault & Sync",
 };
 
+const GLC_PKCE_SESSION_KEY = "msync.v1.glcPkcePending";
+
+/**
+ * Returns a fetch-compatible HTTP function. When running inside MSync Desktop (Tauri v2),
+ * routes external HTTP(S) requests through the native Rust `msync_native_fetch` command
+ * so Suwayomi, Komga, WebDAV, GLC Drive, and S3/R2 work with zero browser CORS friction.
+ */
+function getRuntimeHttpFetch() {
+  const tauriInvoke = window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke;
+  if (typeof tauriInvoke !== "function") {
+    return window.fetch.bind(window);
+  }
+  return async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    const headers = {};
+    if (init.headers) {
+      if (init.headers instanceof Headers) {
+        init.headers.forEach((v, k) => {
+          headers[k] = v;
+        });
+      } else {
+        Object.assign(headers, init.headers);
+      }
+    }
+    let bodyBase64 = null;
+    if (init.body instanceof Uint8Array) {
+      bodyBase64 = bytesToBase64(init.body);
+    } else if (typeof init.body === "string") {
+      bodyBase64 = bytesToBase64(new TextEncoder().encode(init.body));
+    }
+    const resp = await tauriInvoke("msync_native_fetch", {
+      req: { url: String(url), method, headers, bodyBase64 },
+    });
+    const rawBytes = Uint8Array.from(atob(resp.bodyBase64 || ""), (c) => c.charCodeAt(0));
+    const text = new TextDecoder().decode(rawBytes);
+    return {
+      ok: resp.status >= 200 && resp.status < 300,
+      status: resp.status,
+      text: async () => text,
+      json: async () => JSON.parse(text),
+      arrayBuffer: async () => rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength),
+      blob: async () => new Blob([rawBytes], { type: resp.contentType || "application/octet-stream" }),
+    };
+  };
+}
+
 const state = {
   bridge: null,
   session: null,
@@ -47,6 +102,7 @@ const state = {
   pendingTachibk: null,
   pinBuffer: "",
   detailWorkId: null,
+  detailWork: null,
   reader: {
     title: "",
     mode: "webtoon",
@@ -54,6 +110,10 @@ const state = {
     urls: [],
     meta: null,
     looseFiles: null,
+    chapterQueue: null,
+    chapterQueueIndex: -1,
+    preloadedNext: null,
+    prefs: normalizeReaderPrefs(),
   },
 };
 
@@ -954,7 +1014,119 @@ async function packLooseFolderToCbz() {
   }
 }
 
-function loadReaderChapter(title, urls, meta, { looseFiles = null } = {}) {
+function hydrateReaderPrefs() {
+  const prefs = normalizeReaderPrefs(loadProfileReaderPrefs(getActiveProfile().profileId));
+  state.reader.prefs = prefs;
+  if ($("reader-dim")) $("reader-dim").value = String(prefs.dimPercent);
+  if ($("reader-dim-val")) $("reader-dim-val").textContent = `${prefs.dimPercent}%`;
+  if ($("reader-tint")) $("reader-tint").value = prefs.tint;
+  if ($("reader-tap-zone")) $("reader-tap-zone").value = prefs.tapZone;
+  if ($("reader-crop")) $("reader-crop").checked = prefs.autoCropMargins;
+  if ($("reader-preload")) $("reader-preload").checked = prefs.preloadNextChapter;
+  applyReaderVisualPrefs();
+}
+
+function saveAndApplyReaderPrefs(partial) {
+  const next = normalizeReaderPrefs({ ...state.reader.prefs, ...partial });
+  state.reader.prefs = next;
+  saveProfileReaderPrefs(getActiveProfile().profileId, next);
+  if ($("reader-dim-val")) $("reader-dim-val").textContent = `${next.dimPercent}%`;
+  applyReaderVisualPrefs();
+}
+
+function applyReaderVisualPrefs() {
+  const stage = $("reader-stage");
+  if (!stage) return;
+  const prefs = state.reader.prefs || normalizeReaderPrefs();
+  stage.classList.toggle("reader-crop-margins", Boolean(prefs.autoCropMargins));
+
+  let overlay = stage.querySelector(".reader-color-overlay");
+  const style = computeReaderOverlayStyle(prefs);
+  if (style.visible) {
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.className = "reader-color-overlay";
+      stage.appendChild(overlay);
+    }
+    overlay.style.background = style.background;
+    overlay.style.mixBlendMode = style.mixBlendMode;
+  } else if (overlay) {
+    overlay.remove();
+  }
+}
+
+function updateChapterQueueButtons() {
+  const q = state.reader.chapterQueue;
+  const idx = state.reader.chapterQueueIndex;
+  const hasQueue = Array.isArray(q) && q.length > 1 && idx >= 0;
+  if ($("btn-reader-prev-ch")) {
+    $("btn-reader-prev-ch").hidden = !hasQueue;
+    $("btn-reader-prev-ch").disabled = !hasQueue || idx <= 0;
+  }
+  if ($("btn-reader-next-ch")) {
+    $("btn-reader-next-ch").hidden = !hasQueue;
+    $("btn-reader-next-ch").disabled = !hasQueue || idx >= q.length - 1;
+  }
+}
+
+function maybePreloadNextChapter() {
+  const prefs = state.reader.prefs || normalizeReaderPrefs();
+  if (!prefs.preloadNextChapter) return;
+  const q = state.reader.chapterQueue;
+  const nextIdx = state.reader.chapterQueueIndex + 1;
+  if (!Array.isArray(q) || nextIdx < 0 || nextIdx >= q.length) return;
+  if (state.reader.preloadedNext?.index === nextIdx) return;
+  const remainingPages = state.reader.urls.length - 1 - state.reader.pageIndex;
+  if (remainingPages > 3 && state.reader.mode !== "webtoon") return;
+
+  const nextItem = q[nextIdx];
+  state.reader.preloadedNext = { index: nextIdx, pending: true, urls: null };
+  if (nextItem.kind === "online") {
+    const httpFetch = getRuntimeHttpFetch();
+    const fetchPages =
+      nextItem.providerType === "komga"
+        ? new KomgaProvider({ baseUrl: nextItem.baseUrl, authHeader: nextItem.authHeader, httpFetch }).listBookPages(
+            nextItem.chapter.bookId,
+          )
+        : new SuwayomiProvider({
+            baseUrl: nextItem.baseUrl,
+            authHeader: nextItem.authHeader,
+            httpFetch,
+          }).listChapterPages(nextItem.chapter.mangaId, nextItem.chapter.chapterIndex);
+    fetchPages
+      .then((info) => {
+        if (!nextItem.authHeader) {
+          for (const u of (info.pageUrls || []).slice(0, 4)) {
+            const img = new Image();
+            img.src = u;
+          }
+        }
+        state.reader.preloadedNext = { index: nextIdx, pending: false, pageInfo: info };
+      })
+      .catch(() => {
+        state.reader.preloadedNext = null;
+      });
+  }
+}
+
+async function openQueuedChapter(targetIndex) {
+  const q = state.reader.chapterQueue;
+  if (!Array.isArray(q) || targetIndex < 0 || targetIndex >= q.length) return;
+  const item = q[targetIndex];
+  if (item.kind === "online") {
+    await openOnlineChapter({
+      providerType: item.providerType,
+      baseUrl: item.baseUrl,
+      authHeader: item.authHeader,
+      seriesTitle: item.seriesTitle,
+      chapter: item.chapter,
+      chapterQueue: q,
+      chapterQueueIndex: targetIndex,
+    });
+  }
+}
+
+function loadReaderChapter(title, urls, meta, { looseFiles = null, chapterQueue = null, chapterQueueIndex = -1 } = {}) {
   const profileId = getActiveProfile().profileId;
   const progress = loadProfileProgress(profileId);
   const savedEntry = progress[title];
@@ -968,6 +1140,10 @@ function loadReaderChapter(title, urls, meta, { looseFiles = null } = {}) {
     urls,
     meta,
     looseFiles,
+    chapterQueue,
+    chapterQueueIndex,
+    preloadedNext: null,
+    prefs: normalizeReaderPrefs(loadProfileReaderPrefs(profileId)),
   };
   $("reader-title").textContent = title;
   $("reader-scrubber").hidden = false;
@@ -980,7 +1156,9 @@ function loadReaderChapter(title, urls, meta, { looseFiles = null } = {}) {
   } else {
     $("reader-meta-badge").hidden = true;
   }
+  updateChapterQueueButtons();
   renderReaderStage();
+  maybePreloadNextChapter();
   switchView("reader");
 }
 
@@ -1035,12 +1213,20 @@ function renderReaderStage() {
     }
     container.addEventListener("click", (ev) => {
       const rect = container.getBoundingClientRect();
-      const clickedLeft = ev.clientX - rect.left < rect.width / 2;
-      const goNext = mode === "ltr" ? !clickedLeft : clickedLeft;
-      stepReader(goNext ? 1 : -1);
+      const relX = rect.width > 0 ? (ev.clientX - rect.left) / rect.width : 0.5;
+      const relY = rect.height > 0 ? (ev.clientY - rect.top) / rect.height : 0.5;
+      const action = resolveTapAction({
+        tapZone: state.reader.prefs?.tapZone || "default",
+        mode,
+        relX,
+        relY,
+      });
+      if (action === "next") stepReader(1);
+      else if (action === "prev") stepReader(-1);
     });
     stage.appendChild(container);
   }
+  applyReaderVisualPrefs();
 }
 
 function stepReader(delta) {
@@ -1052,6 +1238,7 @@ function stepReader(delta) {
     state.reader.pageIndex = next;
     persistReaderProgress();
     renderReaderStage();
+    maybePreloadNextChapter();
   }
 }
 
@@ -1204,6 +1391,7 @@ function renderVault() {
 
 function onActiveProfileChanged() {
   resetReaderOnProfileSwitch();
+  hydrateReaderPrefs();
   renderProfileHeader();
   renderLibrary();
   renderVault();
@@ -1262,18 +1450,155 @@ function submitPinUnlock() {
   }
 }
 
-/* ---------- SYNC V1 ---------- */
+/* ---------- SYNC V1 & GLC DRIVE OAUTH2 / PKCE ---------- */
+function getGlcOAuthRedirectUri() {
+  const u = new URL(window.location.href);
+  u.search = "";
+  u.hash = "";
+  return u.toString();
+}
+
+function updateGlcOAuthStatusUi(cfg) {
+  const hasOAuth = Boolean(cfg?.glcRefreshToken || cfg?.glcExpiresAtMs);
+  if ($("btn-glc-oauth-signout")) $("btn-glc-oauth-signout").hidden = !hasOAuth;
+  if ($("glc-oauth-status")) {
+    if (hasOAuth) {
+      const exp = cfg.glcExpiresAtMs ? new Date(cfg.glcExpiresAtMs).toLocaleTimeString() : "active";
+      $("glc-oauth-status").textContent = `OAuth2 PKCE connected (token refresh ready · exp ${exp})`;
+    } else {
+      $("glc-oauth-status").textContent = "Or paste a manual Bearer Token below.";
+    }
+  }
+}
+
+async function startGlcOAuthSignIn() {
+  try {
+    const oauth = new GlcOAuthPkceClient({ httpFetch: getRuntimeHttpFetch() });
+    const req = await oauth.createAuthorizationRequest({
+      redirectUri: getGlcOAuthRedirectUri(),
+    });
+    sessionStorage.setItem(
+      GLC_PKCE_SESSION_KEY,
+      JSON.stringify({
+        profileId: getActiveProfile().profileId,
+        state: req.state,
+        codeVerifier: req.codeVerifier,
+        redirectUri: req.redirectUri,
+      }),
+    );
+    window.location.assign(req.authorizeUrl);
+  } catch (err) {
+    showToast(`GLC OAuth sign-in error: ${err.message}`);
+  }
+}
+
+async function handleGlcOAuthCallbackOnBoot() {
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("code");
+  const returnedState = params.get("state");
+  const errParam = params.get("error");
+  if (!code && !errParam) return;
+
+  const cleanUrl = getGlcOAuthRedirectUri();
+  window.history.replaceState({}, document.title, cleanUrl);
+
+  if (errParam) {
+    showToast(`GLC Drive sign-in declined: ${errParam}`);
+    sessionStorage.removeItem(GLC_PKCE_SESSION_KEY);
+    return;
+  }
+
+  let pending = null;
+  try {
+    pending = JSON.parse(sessionStorage.getItem(GLC_PKCE_SESSION_KEY) || "null");
+  } catch {
+    pending = null;
+  }
+  sessionStorage.removeItem(GLC_PKCE_SESSION_KEY);
+  if (!pending) {
+    showToast("GLC OAuth session expired — please sign in again.");
+    return;
+  }
+
+  try {
+    const oauth = new GlcOAuthPkceClient({ httpFetch: getRuntimeHttpFetch() });
+    const tokens = await oauth.exchangeAuthorizationCode({
+      code,
+      returnedState,
+      expectedState: pending.state,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri,
+    });
+    const targetProfileId = pending.profileId || getActiveProfile().profileId;
+    const cfg = loadProfileSyncConfig(targetProfileId);
+    cfg.backend = "glc";
+    cfg.baseUrl = cfg.baseUrl || DEFAULT_GLC_OAUTH_CONFIG.driveDavEndpoint;
+    cfg.password = tokens.accessToken;
+    cfg.glcRefreshToken = tokens.refreshToken;
+    cfg.glcExpiresAtMs = tokens.expiresAtMs;
+    saveProfileSyncConfig(targetProfileId, cfg);
+    hydrateSyncForm();
+    switchView("vault");
+    showToast("Signed in to GLC Drive via OAuth2 / PKCE");
+  } catch (err) {
+    showToast(`GLC OAuth callback failed: ${err.message}`);
+  }
+}
+
+async function ensureFreshGlcAccessToken(profileId, cfg) {
+  if (cfg.backend !== "glc" || !cfg.glcRefreshToken) return cfg;
+  const expiresAt = Number(cfg.glcExpiresAtMs) || 0;
+  if (expiresAt > Date.now() + 60_000 && cfg.password) {
+    return cfg;
+  }
+  const oauth = new GlcOAuthPkceClient({ httpFetch: getRuntimeHttpFetch() });
+  const rotated = await oauth.refreshTokens({ refreshToken: cfg.glcRefreshToken });
+  const updated = {
+    ...cfg,
+    password: rotated.accessToken,
+    glcRefreshToken: rotated.refreshToken,
+    glcExpiresAtMs: rotated.expiresAtMs,
+  };
+  saveProfileSyncConfig(profileId, updated);
+  $("sync-pass").value = updated.password;
+  updateGlcOAuthStatusUi(updated);
+  return updated;
+}
+
+async function signOutAndRevokeGlcOAuth() {
+  const profileId = getActiveProfile().profileId;
+  const cfg = loadProfileSyncConfig(profileId);
+  try {
+    const oauth = new GlcOAuthPkceClient({ httpFetch: getRuntimeHttpFetch() });
+    if (cfg.glcRefreshToken) {
+      await oauth.revokeToken({ token: cfg.glcRefreshToken, tokenTypeHint: "refresh_token" }).catch(() => {});
+    }
+    if (cfg.password) {
+      await oauth.revokeToken({ token: cfg.password, tokenTypeHint: "access_token" }).catch(() => {});
+    }
+  } finally {
+    cfg.password = "";
+    delete cfg.glcRefreshToken;
+    delete cfg.glcExpiresAtMs;
+    saveProfileSyncConfig(profileId, cfg);
+    hydrateSyncForm();
+    showToast("Signed out and revoked GLC Drive OAuth tokens");
+  }
+}
+
 function updateSyncBackendFields() {
   const backend = $("sync-backend").value;
   $("sync-s3-region-wrap").hidden = backend !== "s3";
+  if ($("sync-glc-oauth-wrap")) $("sync-glc-oauth-wrap").hidden = backend !== "glc";
   if (backend === "s3") {
     $("sync-user-label").textContent = "Access Key ID";
     $("sync-pass-label").textContent = "Secret Access Key";
     $("sync-url").placeholder = "https://<account>.r2.cloudflarestorage.com/<bucket>/msync";
   } else if (backend === "glc") {
     $("sync-user-label").textContent = "Mailbox / Label (optional)";
-    $("sync-pass-label").textContent = "GLC Drive Bearer Token (gld_…)";
-    $("sync-url").placeholder = "https://drive.glcode.id/dav/mihon-sync";
+    $("sync-pass-label").textContent = "GLC Drive Bearer Token (auto-filled by OAuth2 or manual gld_…)";
+    $("sync-url").placeholder = DEFAULT_GLC_OAUTH_CONFIG.driveDavEndpoint;
+    updateGlcOAuthStatusUi(loadProfileSyncConfig(getActiveProfile().profileId));
   } else {
     $("sync-user-label").textContent = "Username";
     $("sync-pass-label").textContent = "Password";
@@ -1487,21 +1812,22 @@ async function pushSyncSnapshot() {
     showToast("This private profile requires an E2E passphrase before syncing.");
     return;
   }
-  const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: window.fetch.bind(window) });
+  const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: getRuntimeHttpFetch() });
   const e2eOptions =
     active.e2eEncryptedSync || e2eSecret
       ? { secret: e2eSecret, format: "mse2", saltHex: cfg.e2eSaltHex }
       : null;
   try {
-    const nextSeq = (cfg.headSeq || 0) + 1;
+    const activeCfg = await ensureFreshGlcAccessToken(active.profileId, cfg);
+    const nextSeq = (activeCfg.headSeq || 0) + 1;
     const ops = buildSnapshotOpsFromLibrary();
     const head =
-      cfg.backend === "s3"
+      activeCfg.backend === "s3"
         ? await client.pushSingleSnapshotS3({
-            baseUrl: cfg.baseUrl,
-            region: cfg.s3Region || "auto",
-            accessKey: cfg.username,
-            secretKey: cfg.password,
+            baseUrl: activeCfg.baseUrl,
+            region: activeCfg.s3Region || "auto",
+            accessKey: activeCfg.username,
+            secretKey: activeCfg.password,
             devicesPrefix: state.session.activeSyncDevicesPrefix,
             deviceId: state.deviceId,
             deviceName: "MSync Web PWA",
@@ -1510,8 +1836,8 @@ async function pushSyncSnapshot() {
             e2eOptions,
           })
         : await client.pushSingleSnapshot({
-            baseUrl: cfg.baseUrl,
-            authHeader: buildWebdavAuthHeader(cfg),
+            baseUrl: activeCfg.baseUrl,
+            authHeader: buildWebdavAuthHeader(activeCfg),
             devicesPrefix: state.session.activeSyncDevicesPrefix,
             deviceId: state.deviceId,
             deviceName: "MSync Web PWA",
@@ -1519,8 +1845,8 @@ async function pushSyncSnapshot() {
             headSeq: nextSeq,
             e2eOptions,
           });
-    cfg.headSeq = nextSeq;
-    saveProfileSyncConfig(active.profileId, cfg);
+    activeCfg.headSeq = nextSeq;
+    saveProfileSyncConfig(active.profileId, activeCfg);
     $("sync-output").textContent = JSON.stringify(head, null, 2);
     $("sync-output").hidden = false;
     showToast(`Pushed snapshot #${nextSeq} (${head.snapshotFile})`);
@@ -1540,23 +1866,24 @@ async function pullSyncPeers() {
     return;
   }
   const e2eSecret = $("sync-e2e-secret").value;
-  const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: window.fetch.bind(window) });
+  const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: getRuntimeHttpFetch() });
   const e2eOptions = e2eSecret ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null;
   try {
+    const activeCfg = await ensureFreshGlcAccessToken(active.profileId, cfg);
     const merged =
-      cfg.backend === "s3"
+      activeCfg.backend === "s3"
         ? await client.pullAndMergeS3Peers({
-            baseUrl: cfg.baseUrl,
-            region: cfg.s3Region || "auto",
-            accessKey: cfg.username,
-            secretKey: cfg.password,
+            baseUrl: activeCfg.baseUrl,
+            region: activeCfg.s3Region || "auto",
+            accessKey: activeCfg.username,
+            secretKey: activeCfg.password,
             devicesPrefix: state.session.activeSyncDevicesPrefix,
             localDeviceId: state.deviceId,
             e2eOptions,
           })
         : await client.pullAndMergeWebdavPeers({
-            baseUrl: cfg.baseUrl,
-            authHeader: buildWebdavAuthHeader(cfg),
+            baseUrl: activeCfg.baseUrl,
+            authHeader: buildWebdavAuthHeader(activeCfg),
             devicesPrefix: state.session.activeSyncDevicesPrefix,
             localDeviceId: state.deviceId,
             e2eOptions,
@@ -1715,7 +2042,9 @@ function getProviderRuntimeConfig(binding = null) {
 }
 
 async function resolvePageUrlsForReader(pageUrls, authHeader) {
-  if (!authHeader) return pageUrls;
+  const isTauri = Boolean(window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke);
+  if (!authHeader && !isTauri) return pageUrls;
+  const httpFetch = getRuntimeHttpFetch();
   const blobUrls = new Array(pageUrls.length);
   const concurrency = 4;
   let cursor = 0;
@@ -1723,9 +2052,9 @@ async function resolvePageUrlsForReader(pageUrls, authHeader) {
   async function worker() {
     while (cursor < pageUrls.length) {
       const idx = cursor++;
-      const res = await fetch(pageUrls[idx], {
+      const res = await httpFetch(pageUrls[idx], {
         method: "GET",
-        headers: { Authorization: authHeader },
+        headers: authHeader ? { Authorization: authHeader } : {},
       });
       if (!res.ok) {
         throw new Error(`Page ${idx + 1} failed: HTTP ${res.status}`);
@@ -1746,16 +2075,33 @@ async function resolvePageUrlsForReader(pageUrls, authHeader) {
   }
 }
 
-async function openOnlineChapter({ providerType, baseUrl, authHeader, seriesTitle, chapter }) {
+async function openOnlineChapter({
+  providerType,
+  baseUrl,
+  authHeader,
+  seriesTitle,
+  chapter,
+  chapterQueue = null,
+  chapterQueueIndex = -1,
+}) {
   showToast(`Loading pages for "${chapter.name}"…`);
   try {
+    const httpFetch = getRuntimeHttpFetch();
+    const preloaded =
+      chapterQueueIndex >= 0 &&
+      state.reader.preloadedNext &&
+      state.reader.preloadedNext.index === chapterQueueIndex &&
+      !state.reader.preloadedNext.pending
+        ? state.reader.preloadedNext.pageInfo
+        : null;
     const pageInfo =
-      providerType === "komga"
-        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listBookPages(chapter.bookId)
-        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listChapterPages(
+      preloaded ||
+      (providerType === "komga"
+        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch }).listBookPages(chapter.bookId)
+        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch }).listChapterPages(
             chapter.mangaId,
             chapter.chapterIndex,
-          );
+          ));
 
     if (!pageInfo.pageUrls.length) {
       showToast("Server returned 0 pages for this chapter.");
@@ -1774,7 +2120,7 @@ async function openOnlineChapter({ providerType, baseUrl, authHeader, seriesTitl
         chapterTitle: chapter.name,
         chapterNumber: chapter.chapterNumber,
       },
-      { looseFiles: null },
+      { looseFiles: null, chapterQueue, chapterQueueIndex },
     );
     showToast(`Streaming ${resolvedUrls.length} pages from ${providerType.toUpperCase()}`);
   } catch (err) {
@@ -1787,6 +2133,7 @@ async function loadWorkOnlineChapters(work, binding) {
   const listEl = $("detail-chapters-list");
   const loadBtn = $("btn-detail-load-chapters");
   const { type, baseUrl, authHeader } = getProviderRuntimeConfig(binding);
+  const httpFetch = getRuntimeHttpFetch();
 
   if (!baseUrl) {
     statusEl.textContent = "Set your Suwayomi or Komga Server Base URL in the Sources tab first.";
@@ -1804,7 +2151,7 @@ async function loadWorkOnlineChapters(work, binding) {
     if (type === "komga") {
       const seriesId = binding.seriesId || binding.url;
       if (!seriesId) throw new Error("Missing Komga seriesId on source binding.");
-      chapters = await new KomgaProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listBooks(seriesId);
+      chapters = await new KomgaProvider({ baseUrl, authHeader, httpFetch }).listBooks(seriesId);
     } else {
       const mangaId =
         binding.mangaId ||
@@ -1813,9 +2160,7 @@ async function loadWorkOnlineChapters(work, binding) {
       if (!mangaId) {
         throw new Error("Missing Suwayomi mangaId on source binding. Re-add from Sources to refresh.");
       }
-      chapters = await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listChapters(
-        mangaId,
-      );
+      chapters = await new SuwayomiProvider({ baseUrl, authHeader, httpFetch }).listChapters(mangaId);
     }
 
     if (!chapters.length) {
@@ -1824,7 +2169,16 @@ async function loadWorkOnlineChapters(work, binding) {
     }
     statusEl.textContent = `${chapters.length} chapter(s) available — click Read to stream directly in MSync Reader.`;
 
-    for (const ch of chapters) {
+    const queue = chapters.map((ch) => ({
+      kind: "online",
+      providerType: type,
+      baseUrl,
+      authHeader,
+      seriesTitle: work.canonicalTitle,
+      chapter: ch,
+    }));
+
+    chapters.forEach((ch, chIdx) => {
       let badgeText = "";
       if (state.bridge) {
         try {
@@ -1860,10 +2214,12 @@ async function loadWorkOnlineChapters(work, binding) {
           authHeader,
           seriesTitle: work.canonicalTitle,
           chapter: ch,
+          chapterQueue: queue,
+          chapterQueueIndex: chIdx,
         });
       });
       listEl.appendChild(row);
-    }
+    });
   } catch (err) {
     statusEl.textContent = `Could not load chapters: ${err.message}`;
   } finally {
@@ -1884,7 +2240,7 @@ async function listSuwayomiSources() {
   }
 
   try {
-    const sources = await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).listSources();
+    const sources = await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: getRuntimeHttpFetch() }).listSources();
     listEl.innerHTML = "";
     if (!sources.length) {
       listEl.hidden = true;
@@ -1968,8 +2324,8 @@ async function searchProvider() {
   try {
     const res =
       type === "komga"
-        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).searchSeries(query)
-        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: fetch.bind(window) }).searchManga(sourceId, query);
+        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch: getRuntimeHttpFetch() }).searchSeries(query)
+        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch: getRuntimeHttpFetch() }).searchManga(sourceId, query);
 
     const grid = $("prov-results");
     grid.innerHTML = "";
@@ -2434,8 +2790,33 @@ function bindEvents() {
     }
   });
 
-  // Sync events
+  // Reader ergonomics & chapter queue events
+  $("reader-dim")?.addEventListener("input", (ev) => {
+    saveAndApplyReaderPrefs({ dimPercent: Number(ev.target.value) });
+  });
+  $("reader-tint")?.addEventListener("change", (ev) => {
+    saveAndApplyReaderPrefs({ tint: ev.target.value });
+  });
+  $("reader-tap-zone")?.addEventListener("change", (ev) => {
+    saveAndApplyReaderPrefs({ tapZone: ev.target.value });
+  });
+  $("reader-crop")?.addEventListener("change", (ev) => {
+    saveAndApplyReaderPrefs({ autoCropMargins: Boolean(ev.target.checked) });
+  });
+  $("reader-preload")?.addEventListener("change", (ev) => {
+    saveAndApplyReaderPrefs({ preloadNextChapter: Boolean(ev.target.checked) });
+  });
+  $("btn-reader-prev-ch")?.addEventListener("click", () => {
+    openQueuedChapter(state.reader.chapterQueueIndex - 1);
+  });
+  $("btn-reader-next-ch")?.addEventListener("click", () => {
+    openQueuedChapter(state.reader.chapterQueueIndex + 1);
+  });
+
+  // Sync & GLC Drive OAuth2 / PKCE events
   $("sync-backend").addEventListener("change", updateSyncBackendFields);
+  $("btn-glc-oauth-signin")?.addEventListener("click", startGlcOAuthSignIn);
+  $("btn-glc-oauth-signout")?.addEventListener("click", signOutAndRevokeGlcOAuth);
   $("btn-sync-save").addEventListener("click", () => {
     saveProfileSyncConfig(getActiveProfile().profileId, readSyncForm());
     showToast("Sync settings saved for active profile");
@@ -2468,6 +2849,7 @@ async function boot() {
     $("wasm-label").textContent = "Rust WASM Ready";
     onActiveProfileChanged();
     updateNormalizerLab();
+    await handleGlcOAuthCallbackOnBoot();
   } catch (err) {
     $("wasm-dot").classList.add("error");
     $("wasm-label").textContent = `WASM load error`;
