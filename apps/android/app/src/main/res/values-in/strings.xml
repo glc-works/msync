@@ -37,4 +37,7 @@
     <string name="action_add_library">+ Pustaka</string>
     <string name="action_read">Baca</string>
     <string name="action_close">Tutup</string>
+    <string name="about_title">Tentang &amp; Privasi</string>
+    <string name="about_body">Tanpa telemetri, tanpa iklan, tanpa situs bawaan. Hanya memakai izin INTERNET &amp; ACCESS_NETWORK_STATE.</string>
+    <string name="about_privacy_policy">Kebijakan Privasi</string>
 </resources>

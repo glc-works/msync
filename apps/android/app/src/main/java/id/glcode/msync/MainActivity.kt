@@ -1,6 +1,8 @@
 package id.glcode.msync
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -1206,6 +1208,39 @@ private fun VaultAndSyncScreen(
                     }
                     if (!syncOutput.isNullOrBlank()) {
                         Text(syncOutput.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        item(key = "about_privacy") {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.about_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        stringResource(R.string.about_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://glc-works.github.io/msync/privacy.html"),
+                                )
+                                context.startActivity(intent)
+                            }.onFailure {
+                                Toast.makeText(context, "No browser app found", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.about_privacy_policy))
                     }
                 }
             }

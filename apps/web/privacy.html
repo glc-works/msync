@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MSync — Privacy Policy / Kebijakan Privasi</title>
+  <meta name="description" content="Privacy Policy for MSync (id.glcode.msync) Android, Huawei EMUI/AppGallery, Web PWA, and Desktop clients." />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0f131c;
+      --card: #171d2b;
+      --border: #273147;
+      --ink: #e9eef7;
+      --muted: #9aa7bd;
+      --accent: #22d3ee;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f8fb;
+        --card: #ffffff;
+        --border: #dde3ee;
+        --ink: #141824;
+        --muted: #52607a;
+        --accent: #0e7490;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+      padding: 24px 16px 48px;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; }
+    h2 { margin: 24px 0 8px; font-size: 1.15rem; color: var(--accent); }
+    p, li { color: var(--ink); font-size: 0.96rem; }
+    .meta { color: var(--muted); font-size: 0.88rem; margin-bottom: 18px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    hr { border: 0; border-top: 1px solid var(--border); margin: 28px 0; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>MSync Privacy Policy</h1>
+    <div class="meta">
+      App: <strong>MSync</strong> (Package ID: <code>id.glcode.msync</code>) · Publisher: <strong>GLC Works</strong> · Effective: 2026-12-05<br />
+      <a href="./">← Back to MSync Web App</a> · <a href="#id">Baca dalam Bahasa Indonesia ↓</a>
+    </div>
+
+    <h2>1. Zero Data Collection</h2>
+    <p>
+      MSync does <strong>not</strong> collect, sell, rent, or transmit personal data to GLC Works or any advertising or analytics network.
+      The app contains <strong>no ads</strong>, <strong>no analytics SDKs</strong>, <strong>no crash-reporting SDKs</strong>, and requires <strong>no user account registration</strong>.
+    </p>
+
+    <h2>2. Local-First Storage &amp; Vault Security</h2>
+    <p>
+      Your reading library, reading progress, local <code>.cbz</code> bookmarks, profile configurations, and optional Stealth Vault PIN hashes remain stored strictly on your device.
+      When you configure optional WebDAV synchronization, snapshots are encrypted end-to-end on your device using AES-256-GCM (<code>MSE2</code>) with a passphrase that only you hold.
+    </p>
+
+    <h2>3. Permissions Explained</h2>
+    <ul>
+      <li><code>android.permission.INTERNET</code> — Used exclusively when you explicitly configure a personal WebDAV sync server or add a third-party HTTPS plugin repository (BYOR).</li>
+      <li><code>android.permission.ACCESS_NETWORK_STATE</code> — Used to check whether a network connection is available before running user-initiated sync or repository refresh.</li>
+    </ul>
+    <p>
+      Local <code>.cbz</code> archives and <code>.msync-src.json</code> files are opened via Android's system Storage Access Framework (SAF) file picker without requesting broad storage permissions. MSync never requests package-installation permissions or installed-app inventory permissions.
+    </p>
+
+    <h2>4. User-Added Repositories &amp; External Servers (BYOR)</h2>
+    <p>
+      MSync ships with <strong>zero</strong> bundled third-party media websites or pre-installed content sources.
+      If you voluntarily add a third-party WebDAV server or portable plugin repository URL, your device connects directly to that server over HTTPS. Any data exchanged with those user-chosen servers is governed by their respective privacy policies.
+    </p>
+
+    <h2>5. Data Deletion &amp; Contact</h2>
+    <p>
+      Because all data is stored locally on your device, clearing app data or uninstalling MSync permanently deletes all local records.
+      For privacy inquiries or security reports, please open an issue or contact the maintainer at
+      <a href="https://github.com/glc-works/msync" target="_blank" rel="noopener">github.com/glc-works/msync</a>.
+    </p>
+
+    <hr id="id" />
+
+    <h1>Kebijakan Privasi MSync</h1>
+    <div class="meta">
+      Aplikasi: <strong>MSync</strong> (ID Paket: <code>id.glcode.msync</code>) · Penerbit: <strong>GLC Works</strong> · Berlaku: 5 Desember 2026
+    </div>
+
+    <h2>1. Tidak Ada Pengumpulan Data Pribadi</h2>
+    <p>
+      MSync <strong>tidak</strong> mengumpulkan, menjual, menyewakan, atau mengirimkan data pribadi pengguna ke GLC Works maupun pihak ketiga mana pun.
+      Aplikasi ini bebas iklan, tidak menyertakan SDK analitik atau pelacak, serta tidak mewajibkan pembuatan akun.
+    </p>
+
+    <h2>2. Penyimpanan Lokal &amp; Keamanan Vault</h2>
+    <p>
+      Daftar pustaka, progres baca, arsip <code>.cbz</code> lokal, profil, dan hash PIN Vault tersimpan sepenuhnya di perangkat Anda.
+      Jika Anda mengaktifkan sinkronisasi WebDAV opsional, snapshot pustaka dienkripsi ujung-ke-ujung (AES-256-GCM / <code>MSE2</code>) di perangkat Anda sebelum dikirim ke server WebDAV milik Anda sendiri.
+    </p>
+
+    <h2>3. Penjelasan Izin Aplikasi</h2>
+    <ul>
+      <li><code>android.permission.INTERNET</code> — Hanya dipakai saat Anda menghubungkan server WebDAV pribadi atau menambahkan repositori plugin portabel HTTPS (BYOR) pilihan Anda.</li>
+      <li><code>android.permission.ACCESS_NETWORK_STATE</code> — Hanya dipakai untuk memeriksa status koneksi internet sebelum sinkronisasi atau penyegaran repositori.</li>
+    </ul>
+    <p>
+      Pembukaan berkas <code>.cbz</code> lokal menggunakan pemilih berkas bawaan Android (SAF) tanpa memerlukan izin akses seluruh penyimpanan, dan aplikasi tidak pernah meminta izin instalasi APK maupun daftar aplikasi terpasang.
+    </p>
+
+    <h2>4. Server &amp; Repositori Pilihan Pengguna (BYOR)</h2>
+    <p>
+      MSync tidak menyertakan situs media pihak ketiga bawaan. Setiap URL WebDAV atau repositori plugin HTTPS yang Anda tambahkan sendiri akan dihubungi langsung dari perangkat Anda dan tunduk pada kebijakan privasi penyedia server tersebut.
+    </p>
+
+    <h2>5. Penghapusan Data &amp; Kontak</h2>
+    <p>
+      Menghapus data aplikasi atau mencopot pemasangan MSync akan menghapus seluruh data lokal secara permanen.
+      Untuk pertanyaan privasi atau laporan keamanan, hubungi pengelola melalui
+      <a href="https://github.com/glc-works/msync" target="_blank" rel="noopener">github.com/glc-works/msync</a>.
+    </p>
+  </main>
+</body>
+</html>

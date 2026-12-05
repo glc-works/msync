@@ -1,4 +1,4 @@
-name: MSync Android APK (Clean / AppGallery Ready)
+name: MSync Android APK & AAB (Clean / AppGallery Ready)
 
 on:
   push:
@@ -37,42 +37,73 @@ jobs:
           if [ -n "$MSYNC_KEYSTORE_BASE64" ]; then
             echo "$MSYNC_KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/msync-release.keystore"
             echo "MSYNC_KEYSTORE_PATH=${{ runner.temp }}/msync-release.keystore" >> "$GITHUB_ENV"
+            echo "MSYNC_HAS_RELEASE_KEY=true" >> "$GITHUB_ENV"
+          else
+            echo "MSYNC_HAS_RELEASE_KEY=false" >> "$GITHUB_ENV"
           fi
-      - name: Run JVM unit tests & assemble APKs
+      - name: Require production release keystore on tagged releases
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        shell: bash
+        run: |
+          if [ "${MSYNC_HAS_RELEASE_KEY}" != "true" ]; then
+            echo "::error::MSYNC_KEYSTORE_BASE64 secret is required for tagged android-v* releases."
+            exit 1
+          fi
+      - name: Run JVM unit tests & assemble Release APK + AAB
         env:
           MSYNC_KEYSTORE_PASSWORD: ${{ secrets.MSYNC_KEYSTORE_PASSWORD }}
           MSYNC_KEY_ALIAS: ${{ secrets.MSYNC_KEY_ALIAS }}
           MSYNC_KEY_PASSWORD: ${{ secrets.MSYNC_KEY_PASSWORD }}
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:bundleRelease --no-daemon
       - name: Audit merged Release manifest permissions
         run: |
           MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
           PERMS="$(grep "<uses-permission" "$MANIFEST" || true)"
           echo "$PERMS"
           ! echo "$PERMS" | grep -E "REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|WRITE_EXTERNAL_STORAGE|shizuku"
-      - name: Prepare release APK asset
+      - name: Verify APK signature & extract public certificate SHA-256
+        id: sig
+        shell: bash
+        run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in ANDROID_SDK_ROOT"
+            exit 1
+          fi
+          CERT_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_SRC")"
+          echo "$CERT_OUT"
+          if [[ "${GITHUB_REF}" == refs/tags/android-v* ]] && echo "$CERT_OUT" | grep -q "CN=Android Debug"; then
+            echo "::error::Refusing to publish debug-signed APK on release tag!"
+            exit 1
+          fi
+          CERT_SHA256="$(echo "$CERT_OUT" | grep "certificate SHA-256 digest:" | head -n 1 | awk '{print $NF}')"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+      - name: Prepare release APK & AAB assets
         id: pkg
         shell: bash
         run: |
           mkdir -p dist
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != android-v* ]]; then
-            TAG="android-v0.1.0"
+            TAG="android-v0.1.1"
           fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_SRC" ]; then
-            APK_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
-          fi
+          AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
           OUT_APK="dist/msync-${TAG}.apk"
+          OUT_AAB="dist/msync-${TAG}.aab"
           cp "$APK_SRC" "$OUT_APK"
+          cp "$AAB_SRC" "$OUT_AAB"
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          sha256sum "$OUT_AAB" > "${OUT_AAB}.sha256"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "apk=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          echo "aab=${OUT_AAB}" >> "$GITHUB_OUTPUT"
           ls -lh dist/
-      - name: Upload APK artifacts
+      - name: Upload APK & AAB artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: msync-android-apks
+          name: msync-android-release
           path: |
             apps/android/dist/*
             apps/android/app/build/outputs/apk/debug/*.apk
@@ -82,9 +113,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.pkg.outputs.tag }}"
-          NOTES="Clean native Android client (**id.glcode.msync**, ~1.8 MB R8 APK) designed for **Huawei EMUI / AppGallery & Google Play**:
+          CERT_SHA256="${{ steps.sig.outputs.cert_sha256 }}"
+          NOTES="Production-signed clean native Android client (**id.glcode.msync**, ~1.8 MB R8 APK + AppGallery/Play AAB):
+          - Signed with GLC Works production release keystore (v1+v2+v3 APK signature; cert SHA-256: \`${CERT_SHA256}\`)
           - Zero \`eu.kanade.tachiyomi.*\` code, zero \`PathClassLoader\`, zero \`Shizuku\`, zero Google Play Services
           - Only 2 permissions: \`INTERNET\` and \`ACCESS_NETWORK_STATE\`
+          - Raster PNG mipmaps + adaptive icon + bilingual Privacy Policy (\`https://glc-works.github.io/msync/privacy.html\`)
           - Portable Non-APK BYOR plugin repos (Ed25519 + SHA-256 verified), local \`.cbz\` reader (SAF), Stealth Multi-Profile Vault, and cross-platform MSE2 Sync v1"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
