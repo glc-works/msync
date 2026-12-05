@@ -17,6 +17,7 @@ export const import_tachibk_bytes: (a: number, b: number, c: number, d: number, 
 export const inspect_cbz_bytes: (a: number, b: number) => [number, number];
 export const match_canonical_work: (a: number, b: number) => [number, number];
 export const pack_cbz_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+export const pair_downloads: (a: number, b: number) => [number, number];
 export const parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
 export const parse_s3_list_objects_keys: (a: number, b: number) => [number, number];
 export const parse_webdav_hrefs: (a: number, b: number) => [number, number];
@@ -38,6 +39,7 @@ export const msync_free_string: (a: number) => void;
 export const msync_import_tachibk_base64: (a: number, b: number, c: bigint) => number;
 export const msync_inspect_cbz_base64: (a: number) => number;
 export const msync_match_canonical_work: (a: number) => number;
+export const msync_pair_downloads: (a: number) => number;
 export const msync_parse_chapter_number: (a: number, b: number, c: number) => number;
 export const msync_parse_s3_list_objects_keys: (a: number) => number;
 export const msync_parse_webdav_hrefs: (a: number) => number;

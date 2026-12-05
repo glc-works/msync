@@ -15,6 +15,8 @@ import {
   saveProfileLibrary,
   loadProfileProgress,
   saveProfileProgress,
+  loadProfileWorkEvents,
+  saveProfileWorkEvents,
   loadProfileSyncConfig,
   saveProfileSyncConfig,
   loadProviderConfig,
@@ -532,12 +534,27 @@ function renderMergeSuggestionsBanner(works) {
       const updated = current
         .map((w, idx) => (idx === pIdx ? mergedPrimary : w))
         .filter((_, idx) => idx !== dIdx);
+      recordWorkSyncEvent({
+        type: "WORK_MERGE",
+        primaryWorkId: primary.workId,
+        absorbedWorkId: duplicate.workId,
+      });
       setLibrary(updated);
       renderLibrary();
       showToast(`Merged "${duplicate.canonicalTitle}" into "${primary.canonicalTitle}" (reversible)`);
     });
     banner.appendChild(row);
   }
+}
+
+function recordWorkSyncEvent(ev) {
+  const profileId = getActiveProfile().profileId;
+  const events = loadProfileWorkEvents(profileId);
+  events.push({
+    ...ev,
+    timestamp: ev.timestamp || Date.now(),
+  });
+  saveProfileWorkEvents(profileId, events.slice(-200));
 }
 
 function splitMergedWork(workId) {
@@ -556,10 +573,11 @@ function splitMergedWork(workId) {
       sourceBindings: keptBindings.length > 0 ? keptBindings : work.sourceBindings,
       mergedFrom: remainingHistory,
     };
+    const restoredWorkId = restored.workId || `msw_split_${Date.now().toString(36)}`;
     const nextWorks = [...works];
     nextWorks[idx] = updatedPrimary;
     nextWorks.splice(idx + 1, 0, {
-      workId: restored.workId || `msw_split_${Date.now().toString(36)}`,
+      workId: restoredWorkId,
       canonicalTitle: restored.canonicalTitle || work.canonicalTitle,
       author: restored.author || work.author || null,
       artist: restored.artist || null,
@@ -567,6 +585,15 @@ function splitMergedWork(workId) {
       canonicalTags: restored.canonicalTags || [],
       externalIds: restored.externalIds || {},
       sourceBindings: restored.sourceBindings || [],
+    });
+    const moved = (restored.sourceBindings || [])[0] || { sourceId: 0, url: `/work/${restoredWorkId}` };
+    recordWorkSyncEvent({
+      type: "WORK_SPLIT",
+      primaryWorkId: work.workId,
+      absorbedWorkId: restoredWorkId,
+      splitWorkId: restoredWorkId,
+      splitTitle: restored.canonicalTitle || work.canonicalTitle,
+      manga: { source: Number(moved.sourceId) || 0, url: String(moved.url || `/work/${restoredWorkId}`) },
     });
     setLibrary(nextWorks);
     renderLibrary();
@@ -590,6 +617,13 @@ function splitMergedWork(workId) {
       externalIds: {},
       sourceBindings: [movedBinding],
     };
+    recordWorkSyncEvent({
+      type: "WORK_SPLIT",
+      primaryWorkId: work.workId,
+      splitWorkId: splitWork.workId,
+      splitTitle: splitWork.canonicalTitle,
+      manga: { source: Number(movedBinding.sourceId) || 0, url: String(movedBinding.url || `/work/${splitWork.workId}`) },
+    });
     const nextWorks = [...works];
     nextWorks[idx] = updatedPrimary;
     nextWorks.splice(idx + 1, 0, splitWork);
@@ -764,16 +798,52 @@ async function renderOfflineCbzShelf() {
       listEl.innerHTML = `<div class="muted" style="font-size:13px;">No offline .cbz chapters cached in this profile yet.</div>`;
       return;
     }
+    const works = getLibrary();
+    const pairedByPath = new Map();
+    if (state.bridge && works.length > 0) {
+      try {
+        const candidates = records.map((rec) => ({
+          path: String(rec.id),
+          seriesFolder: rec.meta?.seriesTitle || null,
+          chapterFolder: rec.meta?.chapterTitle || rec.fileName.replace(/\.(cbz|zip)$/i, ""),
+          meta: rec.meta || null,
+        }));
+        const paired = unwrapEnvelope(
+          state.bridge.pairDownloads(
+            JSON.stringify({
+              candidates,
+              works: works.map(toCanonicalWorkPayload),
+            }),
+          ),
+        );
+        for (const p of paired || []) {
+          if (p.workId) pairedByPath.set(p.path, p);
+        }
+      } catch {
+        // ignore pairing error
+      }
+    }
     for (const rec of records) {
       const mb = (rec.sizeBytes / (1024 * 1024)).toFixed(1);
+      const paired = pairedByPath.get(String(rec.id));
+      const pairedBadge = paired
+        ? `<span class="tag-badge sage">Paired · ${escapeHtml(paired.matchedWorkTitle || paired.workId)}${
+            typeof paired.chapterNumber === "number"
+              ? ` · Ch. ${paired.chapterNumber}`
+              : paired.isExtra
+                ? " · Extra"
+                : ""
+          }</span>`
+        : "";
       const row = document.createElement("div");
       row.className = "profile-item";
       row.innerHTML = `
         <div>
           <div style="font-weight:600;">${escapeHtml(rec.title)}</div>
-          <div class="row" style="margin-top:4px; gap:6px;">
+          <div class="row" style="margin-top:4px; gap:6px; flex-wrap:wrap;">
             <span class="tag-badge">${rec.pageCount} pages</span>
             <span class="tag-badge">${mb} MB</span>
+            ${pairedBadge}
           </div>
         </div>
         <div class="row">
@@ -1282,11 +1352,21 @@ function buildSnapshotOpsFromLibrary() {
   for (const [chapterKey, entry] of Object.entries(progressMap)) {
     if (!entry || typeof entry.page !== "number") continue;
     const totalPages = Number(entry.total) || 0;
-    const isFinished = totalPages > 0 && entry.page + 1 >= totalPages;
+    const isFinished = Boolean(entry.read) || (totalPages > 0 && entry.page + 1 >= totalPages);
     const ts = Number(entry.updatedAt) || now;
-    const mangaRef = { source: 0, url: `/local/${chapterKey}` };
-    const mangaMeta = { title: chapterKey.replace(/\.(cbz|zip)$/i, ""), status: 0 };
-    const chapterMeta = { url: `/local/${chapterKey}`, name: chapterKey, chapterNumber: 1 };
+    const mangaRef =
+      entry.manga && typeof entry.manga.url === "string"
+        ? { source: Number(entry.manga.source) || 0, url: entry.manga.url }
+        : { source: 0, url: `/local/${chapterKey}` };
+    const mangaMeta = {
+      title: entry.mangaTitle || chapterKey.replace(/\.(cbz|zip)$/i, ""),
+      status: 0,
+    };
+    const chapterMeta = {
+      url: entry.chapterUrl || `/local/${chapterKey}`,
+      name: entry.chapterName || chapterKey,
+      chapterNumber: typeof entry.chapterNumber === "number" ? entry.chapterNumber : 1,
+    };
 
     seq += 1;
     ops.push({
@@ -1299,22 +1379,40 @@ function buildSnapshotOpsFromLibrary() {
       mangaMeta,
       chapter: chapterMeta,
       read: isFinished,
-      bookmark: false,
+      bookmark: Boolean(entry.bookmark),
       lastPageRead: entry.page,
     });
 
+    const readAtMs = Number(entry.readAtMs) || ts;
     seq += 1;
     ops.push({
-      opId: `op_hist_${ts}_${seq}`,
+      opId: `op_hist_${readAtMs}_${seq}`,
       deviceId: state.deviceId,
       seq,
-      timestamp: ts,
+      timestamp: readAtMs,
       type: "HISTORY_UPSERT",
       manga: mangaRef,
       mangaMeta,
       chapter: chapterMeta,
-      readAtMs: ts,
-      readDurationMs: 0,
+      readAtMs,
+      readDurationMs: Number(entry.readDurationMs) || 0,
+    });
+  }
+
+  for (const ev of loadProfileWorkEvents(profileId)) {
+    const ts = Number(ev.timestamp) || now;
+    seq += 1;
+    ops.push({
+      opId: `op_work_${ts}_${seq}`,
+      deviceId: state.deviceId,
+      seq,
+      timestamp: ts,
+      type: ev.type,
+      ...(ev.primaryWorkId ? { primaryWorkId: ev.primaryWorkId } : {}),
+      ...(ev.absorbedWorkId ? { absorbedWorkId: ev.absorbedWorkId } : {}),
+      ...(ev.splitWorkId ? { splitWorkId: ev.splitWorkId } : {}),
+      ...(ev.splitTitle ? { splitTitle: ev.splitTitle } : {}),
+      ...(ev.manga ? { manga: ev.manga } : {}),
     });
   }
 
@@ -1498,7 +1596,44 @@ async function pullSyncPeers() {
       });
       added += 1;
     }
-    if (added > 0 || removedCount > 0) {
+    // Apply remote WORK_MERGE events from peers onto local library
+    let workEventsApplied = 0;
+    for (const wm of Object.values(merged.state?.workMerges || {})) {
+      const pIdx = nextLibrary.findIndex((w) => w.workId === wm.primaryWorkId);
+      const dIdx = nextLibrary.findIndex((w) => w.workId === wm.absorbedWorkId);
+      if (pIdx >= 0 && dIdx >= 0 && pIdx !== dIdx) {
+        nextLibrary[pIdx] = mergeWorksIntoPrimary(nextLibrary[pIdx], nextLibrary[dIdx]);
+        nextLibrary.splice(dIdx, 1);
+        workEventsApplied += 1;
+      }
+    }
+
+    // Apply remote WORK_SPLIT events from peers onto local library
+    for (const ws of Object.values(merged.state?.workSplits || {})) {
+      const origIdx = nextLibrary.findIndex((w) => w.workId === ws.originalWorkId);
+      if (origIdx < 0 || !ws.movedBinding) continue;
+      if (nextLibrary.some((w) => w.workId === ws.newWorkId)) continue;
+      const orig = nextLibrary[origIdx];
+      const movedSource = Number(ws.movedBinding.source) || 0;
+      const movedUrl = String(ws.movedBinding.url || "");
+      const remainingBindings = (orig.sourceBindings || []).filter(
+        (b) => !((Number(b.sourceId) || 0) === movedSource && String(b.url || "") === movedUrl),
+      );
+      if (remainingBindings.length === (orig.sourceBindings || []).length) continue;
+      nextLibrary[origIdx] = { ...orig, sourceBindings: remainingBindings };
+      nextLibrary.splice(origIdx + 1, 0, {
+        workId: ws.newWorkId,
+        canonicalTitle: ws.splitTitle || orig.canonicalTitle,
+        author: orig.author || null,
+        coverUrl: orig.coverUrl || null,
+        canonicalTags: [...(orig.canonicalTags || [])],
+        externalIds: {},
+        sourceBindings: [{ sourceId: movedSource, url: movedUrl }],
+      });
+      workEventsApplied += 1;
+    }
+
+    if (added > 0 || removedCount > 0 || workEventsApplied > 0) {
       setLibrary(nextLibrary);
       renderLibrary();
     }
@@ -1510,12 +1645,20 @@ async function pullSyncPeers() {
       const chapterName = chState.chapter?.name || chState.chapter?.url;
       if (!chapterName) continue;
       const prev = localProgress[chapterName];
-      const remoteTs = Number(chState.updatedAt) || 0;
+      const remoteTs = Number(chState.updatedTs ?? chState.updatedAt) || 0;
       if (!prev || remoteTs >= (Number(prev.updatedAt) || 0)) {
         localProgress[chapterName] = {
           page: Number(chState.lastPageRead) || 0,
           total: prev?.total || 0,
           read: Boolean(chState.read),
+          bookmark: Boolean(chState.bookmark),
+          manga: chState.manga || prev?.manga || null,
+          chapterUrl: chState.chapter?.url || prev?.chapterUrl || null,
+          chapterName,
+          chapterNumber:
+            typeof chState.chapter?.chapterNumber === "number"
+              ? chState.chapter.chapterNumber
+              : prev?.chapterNumber,
           updatedAt: remoteTs || Date.now(),
         };
         progressMerged += 1;
@@ -2043,6 +2186,7 @@ function bindEvents() {
 
   $("btn-commit-tachibk").addEventListener("click", () => {
     if (!state.pendingTachibk) return;
+    const profileId = getActiveProfile().profileId;
     let current = getLibrary();
     const existingIds = new Set(current.map((w) => w.workId));
     let added = 0;
@@ -2059,14 +2203,71 @@ function bindEvents() {
       }
     }
     setLibrary(current);
+
+    // Hydrate imported backupChapters & backupHistory into active profile progress store
+    // (preserving newer local progress) so Sync v1 push propagates full reading history.
+    const progressMap = loadProfileProgress(profileId);
+    let chaptersImported = 0;
+    let historyImported = 0;
+    for (const op of state.pendingTachibk.syncOps || []) {
+      const chName = op.chapter?.name || op.chapter?.url;
+      if (!chName) continue;
+      const mangaTitle = op.mangaMeta?.title || "";
+      const progressKey = mangaTitle && !chName.includes(mangaTitle) ? `${mangaTitle} — ${chName}` : chName;
+      const prev = progressMap[progressKey];
+      const prevTs = typeof prev === "number" ? 0 : Number(prev?.updatedAt) || 0;
+      const opTs = Number(op.readAtMs ?? op.timestamp) || 0;
+
+      if (op.type === "CHAPTER_PROGRESS") {
+        if (!prev || opTs >= prevTs) {
+          progressMap[progressKey] = {
+            ...(typeof prev === "object" && prev ? prev : {}),
+            page: Number(op.lastPageRead) || 0,
+            total: prev?.total || 0,
+            read: Boolean(op.read),
+            bookmark: Boolean(op.bookmark),
+            manga: op.manga || prev?.manga || null,
+            mangaTitle: mangaTitle || prev?.mangaTitle || "",
+            chapterUrl: op.chapter?.url || prev?.chapterUrl || null,
+            chapterName: chName,
+            chapterNumber:
+              typeof op.chapter?.chapterNumber === "number" ? op.chapter.chapterNumber : prev?.chapterNumber,
+            updatedAt: opTs || Date.now(),
+          };
+          chaptersImported += 1;
+        }
+      } else if (op.type === "HISTORY_UPSERT") {
+        if (!prev || opTs >= prevTs) {
+          progressMap[progressKey] = {
+            ...(typeof prev === "object" && prev ? prev : { page: 0, total: 0, read: false }),
+            manga: op.manga || prev?.manga || null,
+            mangaTitle: mangaTitle || prev?.mangaTitle || "",
+            chapterUrl: op.chapter?.url || prev?.chapterUrl || null,
+            chapterName: chName,
+            readAtMs: Number(op.readAtMs) || opTs || Date.now(),
+            readDurationMs: Number(op.readDurationMs) || prev?.readDurationMs || 0,
+            updatedAt: Math.max(prevTs, opTs || Date.now()),
+          };
+          historyImported += 1;
+        }
+      }
+    }
+    if (chaptersImported > 0 || historyImported > 0) {
+      saveProfileProgress(profileId, progressMap);
+    }
+
     state.pendingTachibk = null;
     $("tachibk-result").hidden = true;
     renderLibrary();
     switchView("library");
+    const progressSuffix =
+      chaptersImported > 0 || historyImported > 0
+        ? `, ${chaptersImported} chapter progress, ${historyImported} history`
+        : "";
     showToast(
       linked > 0
-        ? `Imported ${added} new + auto-linked ${linked} existing work(s) into ${getActiveProfile().displayName}`
-        : `Imported ${added} canonical works into ${getActiveProfile().displayName}`,
+        ? `Imported ${added} new + auto-linked ${linked} work(s)${progressSuffix}`
+        : `Imported ${added} canonical work(s)${progressSuffix} into ${getActiveProfile().displayName}`,
     );
   });
 

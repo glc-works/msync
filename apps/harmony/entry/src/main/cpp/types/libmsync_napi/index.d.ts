@@ -12,6 +12,7 @@ export const importTachibkBase64: (tachibkBase64: string, deviceId: string, nowM
 export const exportTachibkBase64: (worksJson: string, nowMs: number) => string;
 export const inspectCbzBase64: (cbzBase64: string) => string;
 export const readCbzEntryBase64: (cbzBase64: string, entryName: string) => string;
+export const pairDownloads: (requestJson: string) => string;
 export const addProfile: (requestJson: string) => string;
 export const unlockProfileByPin: (requestJson: string) => string;
 export const signS3Request: (requestJson: string) => string;

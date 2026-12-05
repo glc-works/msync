@@ -63,6 +63,14 @@ export function saveProfileProgress(profileId, progressMap) {
   writeJson(`msync.v1.profile.${profileId}.progress`, progressMap);
 }
 
+export function loadProfileWorkEvents(profileId) {
+  return readJson(`msync.v1.profile.${profileId}.workEvents`, []);
+}
+
+export function saveProfileWorkEvents(profileId, events) {
+  writeJson(`msync.v1.profile.${profileId}.workEvents`, events);
+}
+
 export function loadProfileSyncConfig(profileId) {
   return readJson(`msync.v1.profile.${profileId}.syncConfig`, {
     backend: "webdav",

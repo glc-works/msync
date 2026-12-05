@@ -33,6 +33,8 @@ export function match_canonical_work(request_json: string): string;
 
 export function pack_cbz_bytes(pages_json: string, meta_json: string): Uint8Array;
 
+export function pair_downloads(request_json: string): string;
+
 export function parse_chapter_number(name: string, explicit_number?: number | null): string;
 
 export function parse_s3_list_objects_keys(xml: string): string;
@@ -67,6 +69,7 @@ export interface InitOutput {
     readonly inspect_cbz_bytes: (a: number, b: number) => [number, number];
     readonly match_canonical_work: (a: number, b: number) => [number, number];
     readonly pack_cbz_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly pair_downloads: (a: number, b: number) => [number, number];
     readonly parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
     readonly parse_s3_list_objects_keys: (a: number, b: number) => [number, number];
     readonly parse_webdav_hrefs: (a: number, b: number) => [number, number];
@@ -88,6 +91,7 @@ export interface InitOutput {
     readonly msync_import_tachibk_base64: (a: number, b: number, c: bigint) => number;
     readonly msync_inspect_cbz_base64: (a: number) => number;
     readonly msync_match_canonical_work: (a: number) => number;
+    readonly msync_pair_downloads: (a: number) => number;
     readonly msync_parse_chapter_number: (a: number, b: number, c: number) => number;
     readonly msync_parse_s3_list_objects_keys: (a: number) => number;
     readonly msync_parse_webdav_hrefs: (a: number) => number;

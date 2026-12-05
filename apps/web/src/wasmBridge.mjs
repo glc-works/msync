@@ -69,6 +69,9 @@ export function createWasmBridge(mod) {
     packCbzBytes(pagesJson, metaJson) {
       return mod.pack_cbz_bytes(pagesJson, metaJson);
     },
+    pairDownloads(reqJson) {
+      return mod.pair_downloads(reqJson);
+    },
     addProfile(reqJson) {
       return mod.add_profile(reqJson);
     },

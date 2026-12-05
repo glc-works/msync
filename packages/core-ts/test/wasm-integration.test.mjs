@@ -515,5 +515,132 @@ test("Real Rust WASM enrichWorksFromCatalog enriches SOURCE_RAW works from ancho
   assert.ok(frieren.canonicalTags.includes("cozy"));
 });
 
+test("Real Rust WASM pairDownloads matches offline archives by metadata and normalized title without extra collision", () => {
+  const works = [
+    {
+      workId: "msw_solo",
+      titles: { canonical: "Solo Leveling", localized: {}, alt: ["Na Honjaman Level Up"] },
+      properties: { authors: ["Chugong"], artists: [] },
+      canonicalTags: ["action"],
+      externalIds: { anilist: 105398 },
+      sourceBindings: [{ sourceId: 10, url: "/m/solo" }],
+      provenance: "CURATED_CATALOG",
+    },
+  ];
+  const candidates = [
+    {
+      path: "/downloads/Local/solo_ch12.cbz",
+      seriesFolder: "Misc",
+      chapterFolder: "solo_ch12",
+      meta: {
+        workId: "msw_solo",
+        seriesTitle: "Solo Leveling",
+        chapterTitle: "Vol. 2 Bab 12.5",
+        canonicalTags: [],
+      },
+    },
+    {
+      path: "/downloads/MangaDex/Na Honjaman Level Up/Extra Omake",
+      seriesFolder: "Na Honjaman Level Up",
+      chapterFolder: "Extra Omake",
+      meta: null,
+    },
+  ];
+
+  const paired = unwrapEnvelope(bridge.pairDownloads(JSON.stringify({ candidates, works })));
+  assert.equal(paired.length, 2);
+  assert.equal(paired[0].confidence, "EXACT_METADATA");
+  assert.equal(paired[0].workId, "msw_solo");
+  assert.equal(paired[0].chapterVolume, 2);
+  assert.equal(paired[0].chapterNumber, 12.5);
+  assert.equal(paired[0].isExtra, false);
+
+  assert.equal(paired[1].confidence, "TITLE_CHAPTER_MATCH");
+  assert.equal(paired[1].workId, "msw_solo");
+  assert.equal(paired[1].isExtra, true);
+  assert.equal(paired[1].chapterNumber, undefined);
+});
+
+test("Real Rust WASM WORK_MERGE and WORK_SPLIT Sync v1 events replicate deterministically while preserving chapter progress", () => {
+  const ops = [
+    {
+      opId: "fav-1",
+      deviceId: "dev-a",
+      seq: 1,
+      timestamp: 1000,
+      type: "MANGA_FAVORITE",
+      manga: { source: 1, url: "/m/1" },
+      mangaMeta: { title: "Work A", status: 1, workId: "msw_a" },
+      favorite: true,
+      favoriteAtMs: 1000,
+    },
+    {
+      opId: "fav-2",
+      deviceId: "dev-a",
+      seq: 2,
+      timestamp: 1001,
+      type: "MANGA_FAVORITE",
+      manga: { source: 2, url: "/m/2" },
+      mangaMeta: { title: "Work B", status: 1, workId: "msw_b" },
+      favorite: true,
+      favoriteAtMs: 1001,
+    },
+    {
+      opId: "ch-2",
+      deviceId: "dev-a",
+      seq: 3,
+      timestamp: 1002,
+      type: "CHAPTER_PROGRESS",
+      manga: { source: 2, url: "/m/2" },
+      chapter: { url: "/c/5", name: "Ch. 5", chapterNumber: 5 },
+      read: true,
+      bookmark: false,
+      lastPageRead: 22,
+    },
+    {
+      opId: "wm-1",
+      deviceId: "dev-a",
+      seq: 4,
+      timestamp: 2000,
+      type: "WORK_MERGE",
+      primaryWorkId: "msw_a",
+      absorbedWorkId: "msw_b",
+    },
+  ];
+
+  const emptyState = { manga: {}, chapters: {}, history: {}, categories: {}, tombstones: {} };
+  const afterMerge = unwrapEnvelope(bridge.applySyncBatch(JSON.stringify({ state: emptyState, ops })));
+  assert.equal(afterMerge.state.workMerges.msw_b.primaryWorkId, "msw_a");
+  assert.equal(afterMerge.state.manga["2|/m/2"].meta.workId, "msw_a");
+  assert.equal(afterMerge.state.chapters["2|/m/2|/c/5"].lastPageRead, 22);
+
+  // Split binding 2|/m/2 back into msw_b at ts=3000 -> merge removed, progress preserved
+  const afterSplit = unwrapEnvelope(
+    bridge.applySyncBatch(
+      JSON.stringify({
+        state: afterMerge.state,
+        ops: [
+          {
+            opId: "ws-1",
+            deviceId: "dev-b",
+            seq: 5,
+            timestamp: 3000,
+            type: "WORK_SPLIT",
+            primaryWorkId: "msw_a",
+            absorbedWorkId: "msw_b",
+            splitWorkId: "msw_b",
+            splitTitle: "Work B Restored",
+            manga: { source: 2, url: "/m/2" },
+          },
+        ],
+      }),
+    ),
+  );
+  assert.equal(afterSplit.state.workMerges.msw_b, undefined);
+  assert.equal(afterSplit.state.manga["2|/m/2"].meta.workId, "msw_b");
+  assert.equal(afterSplit.state.chapters["2|/m/2|/c/5"].lastPageRead, 22);
+});
+
+
 
 

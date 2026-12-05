@@ -23,6 +23,7 @@ char* msync_decrypt_e2e_payload_base64(const char* secret, const char* salt_hex,
 char* msync_parse_chapter_number(const char* name, int32_t has_explicit, double explicit_number);
 char* msync_match_canonical_work(const char* request_json);
 char* msync_enrich_works_from_catalog(const char* request_json);
+char* msync_pair_downloads(const char* request_json);
 void msync_free_string(char* ptr);
 }
 
@@ -118,6 +119,9 @@ static napi_value InspectCbzBase64(napi_env env, napi_callback_info info) {
 static napi_value ReadCbzEntryBase64(napi_env env, napi_callback_info info) {
     return CallTwoStringFn(env, info, msync_read_cbz_entry_base64);
 }
+static napi_value PairDownloads(napi_env env, napi_callback_info info) {
+    return CallSingleStringFn(env, info, msync_pair_downloads);
+}
 static napi_value AddProfile(napi_env env, napi_callback_info info) {
     return CallSingleStringFn(env, info, msync_add_profile);
 }
@@ -202,6 +206,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"exportTachibkBase64", nullptr, ExportTachibkBase64, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"inspectCbzBase64", nullptr, InspectCbzBase64, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readCbzEntryBase64", nullptr, ReadCbzEntryBase64, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"pairDownloads", nullptr, PairDownloads, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"addProfile", nullptr, AddProfile, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"unlockProfileByPin", nullptr, UnlockProfileByPin, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"signS3Request", nullptr, SignS3Request, nullptr, nullptr, nullptr, napi_default, nullptr},
