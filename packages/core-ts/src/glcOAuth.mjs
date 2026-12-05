@@ -36,9 +36,21 @@ export async function computePkceS256Challenge(verifier) {
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
+const MAX_OAUTH_STATE_AGE_MS = 10 * 60 * 1000;
+
+function assertHttpsEndpoint(url, label) {
+  const value = String(url || "").trim();
+  if (!value.toLowerCase().startsWith("https://")) {
+    throw new Error(`${label} must use https://`);
+  }
+}
+
 export class GlcOAuthPkceClient {
   constructor({ config = {}, httpFetch = globalThis.fetch?.bind(globalThis) } = {}) {
     this.config = { ...DEFAULT_GLC_OAUTH_CONFIG, ...config };
+    assertHttpsEndpoint(this.config.authorizeEndpoint, "authorizeEndpoint");
+    assertHttpsEndpoint(this.config.tokenEndpoint, "tokenEndpoint");
+    assertHttpsEndpoint(this.config.revokeEndpoint, "revokeEndpoint");
     this.httpFetch = httpFetch;
   }
 
@@ -73,10 +85,14 @@ export class GlcOAuthPkceClient {
     expectedState,
     codeVerifier,
     redirectUri,
+    createdAtMs = null,
     clientId = this.config.clientId,
   }) {
     if (!returnedState || !expectedState || returnedState !== expectedState) {
       throw new Error("OAuth2 state mismatch (possible CSRF); aborting token exchange");
+    }
+    if (createdAtMs != null && Date.now() - Number(createdAtMs) > MAX_OAUTH_STATE_AGE_MS) {
+      throw new Error("OAuth2 authorization state expired (>10 minutes); please sign in again");
     }
     if (!code || !codeVerifier) {
       throw new Error("Missing authorization code or PKCE code_verifier");

@@ -132,7 +132,20 @@ function escapeHtml(text) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function sanitizeSafeImageUrl(rawUrl) {
+  const value = String(rawUrl ?? "").trim();
+  if (!value) return "";
+  if (/^https?:\/\//i.test(value) || /^blob:/i.test(value)) {
+    return value;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|avif|bmp);base64,/i.test(value)) {
+    return value;
+  }
+  return "";
 }
 
 function applyTheme(theme) {
@@ -308,8 +321,9 @@ function renderLibrary() {
       const card = document.createElement("button");
       card.className = "work-card";
       const bindingsCount = (work.sourceBindings || []).length;
-      const coverHtml = work.coverUrl
-        ? `<img src="${escapeHtml(work.coverUrl)}" alt="${escapeHtml(work.canonicalTitle)}" loading="lazy" />`
+      const safeCoverUrl = sanitizeSafeImageUrl(work.coverUrl);
+      const coverHtml = safeCoverUrl
+        ? `<img src="${escapeHtml(safeCoverUrl)}" alt="${escapeHtml(work.canonicalTitle)}" loading="lazy" />`
         : `<div class="work-cover-fallback">
              <span class="work-cover-fallback-meta">${escapeHtml((work.canonicalTags || [])[0] || "MSync")}</span>
              <span class="work-cover-fallback-title">${escapeHtml(work.canonicalTitle)}</span>
@@ -1484,6 +1498,7 @@ async function startGlcOAuthSignIn() {
         state: req.state,
         codeVerifier: req.codeVerifier,
         redirectUri: req.redirectUri,
+        createdAtMs: req.createdAtMs,
       }),
     );
     window.location.assign(req.authorizeUrl);
@@ -1528,6 +1543,7 @@ async function handleGlcOAuthCallbackOnBoot() {
       expectedState: pending.state,
       codeVerifier: pending.codeVerifier,
       redirectUri: pending.redirectUri,
+      createdAtMs: pending.createdAtMs ?? 0,
     });
     const targetProfileId = pending.profileId || getActiveProfile().profileId;
     const cfg = loadProfileSyncConfig(targetProfileId);
@@ -2338,9 +2354,10 @@ async function searchProvider() {
       const card = document.createElement("div");
       card.className = "work-card";
       card.style.cursor = "default";
+      const safeThumb = sanitizeSafeImageUrl(item.thumbnailUrl);
       card.innerHTML = `
         <div class="work-cover">
-          ${item.thumbnailUrl ? `<img src="${escapeHtml(item.thumbnailUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : `<div class="work-cover-fallback"><span class="work-cover-fallback-title">${escapeHtml(item.title)}</span></div>`}
+          ${safeThumb ? `<img src="${escapeHtml(safeThumb)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : `<div class="work-cover-fallback"><span class="work-cover-fallback-title">${escapeHtml(item.title)}</span></div>`}
           <span class="work-badge">${escapeHtml(type.toUpperCase())}</span>
         </div>
         <div class="work-title">${escapeHtml(item.title)}</div>

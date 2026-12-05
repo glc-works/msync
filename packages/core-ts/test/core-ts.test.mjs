@@ -357,3 +357,30 @@ test("readerPrefs resolves custom tap zones and computes night dim + tint overla
   assert.equal(overlay.visible, true);
   assert.equal(overlay.mixBlendMode, "multiply");
 });
+
+test("GlcOAuthPkceClient rejects insecure HTTP endpoints and expired PKCE state (>10m)", async () => {
+  const { GlcOAuthPkceClient } = await import("../src/glcOAuth.mjs");
+
+  assert.throws(
+    () => new GlcOAuthPkceClient({ config: { tokenEndpoint: "http://account.glcode.id/oauth/token" } }),
+    /must use https/i,
+  );
+
+  const client = new GlcOAuthPkceClient({
+    httpFetch: async () => {
+      throw new Error("Should not call network on expired state");
+    },
+  });
+  await assert.rejects(
+    () =>
+      client.exchangeAuthorizationCode({
+        code: "c1",
+        returnedState: "s1",
+        expectedState: "s1",
+        codeVerifier: "v1",
+        redirectUri: "https://glc-works.github.io/msync/",
+        createdAtMs: Date.now() - 15 * 60 * 1000,
+      }),
+    /expired/i,
+  );
+});
