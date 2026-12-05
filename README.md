@@ -9,7 +9,8 @@ Unified multi-platform client monorepo for **Android, iOS, HarmonyOS NEXT (5+), 
 | Path | Target Platforms | Core Bridge | Status |
 | :--- | :--- | :--- | :--- |
 | `packages/core-ts/` | Browser & HarmonyOS NEXT shared logic | `MsyncCoreBridge` (`msync-wasm` / `libmsync_napi`) | Implemented & unit-tested |
-| `apps/web/` | **Browser / PWA** ([Live on GitHub Pages](https://glc-works.github.io/msync/)) | `msync-wasm` (`wasm-bindgen`) + Suwayomi / Komga online reader | Production-deployed PWA |
+| `apps/web/` | **Browser / PWA** ([Live on GitHub Pages](https://glc-works.github.io/msync/)) | `msync-wasm` (`wasm-bindgen`) + Portable BYOR plugins + Suwayomi / Komga | Production-deployed PWA |
+| `apps/android/` | **Native Android (`id.glcode.msync`)** — Huawei AppGallery & Play Store ready | Pure Jetpack Compose + Material 3 + `msync-sources` v2 (Ed25519/SHA-256) + CBZ + MSE2 Sync v1 | 1.8 MB R8 APK · 2 permissions (`INTERNET`, `ACCESS_NETWORK_STATE`) |
 | `apps/harmony/` | **HarmonyOS NEXT (5+ / API 12+)** | NAPI C++ (`msync_napi.cpp` → `libmsync_ffi.so`) + HUKS + `userAuth` | Full C ABI NAPI parity + ArkUI shell |
 | `apps/mobile-desktop/` | **Android, iOS, Windows, macOS, Linux** | `msync-ffi` (`msync_ffi.h`) + `msync` native Desktop CLI (`glc-works/msync-core` releases) | C ABI & native Desktop CLI ready |
 

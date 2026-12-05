@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MSync</string>
+    <string name="tab_library">Pustaka</string>
+    <string name="tab_reader">Pembaca</string>
+    <string name="tab_sources">Sumber</string>
+    <string name="tab_vault">Vault</string>
+    <string name="library_search_hint">Cari judul atau tag di pustaka…</string>
+    <string name="library_empty_title">Pustaka profil ini masih kosong</string>
+    <string name="library_empty_body">Buka arsip .cbz lokal di tab Pembaca, atau tambahkan repositori plugin non-APK bertanda tangan Ed25519 di tab Sumber.</string>
+    <string name="reader_open_cbz">Buka .cbz</string>
+    <string name="reader_empty_title">Belum ada bab dibuka</string>
+    <string name="reader_empty_body">Pilih berkas .cbz lokal lewat pemilih berkas Android (tanpa izin penyimpanan) atau buka bab dari tab Sumber.</string>
+    <string name="reader_mode_webtoon">Webtoon</string>
+    <string name="reader_mode_paged">Halaman</string>
+    <string name="sources_header_title">Repo Plugin Portabel Non-APK (BYOR)</string>
+    <string name="sources_header_body">Tanpa situs bawaan &amp; tanpa pasang APK. Setiap indeks repo diverifikasi Ed25519, setiap bundle plugin dicek SHA-256, khusus HTTPS, dan terisolasi per profil.</string>
+    <string name="sources_add_repo">Tambah Repo</string>
+    <string name="sources_import_bundle">Impor .msync-src.json</string>
+    <string name="sources_refresh">Segarkan</string>
+    <string name="sources_search_hint">Cari di plugin terpilih…</string>
+    <string name="sources_search_action">Cari</string>
+    <string name="vault_profiles_title">Vault Privasi Multi-Profil</string>
+    <string name="vault_new_profile">Profil Baru</string>
+    <string name="vault_pin_unlock">Buka PIN / Stealth</string>
+    <string name="vault_lock_now">Kunci Vault</string>
+    <string name="vault_sync_title">Sync v1 (Kompatibel Mihon Sync &amp; Web)</string>
+    <string name="vault_sync_push">Kirim Snapshot</string>
+    <string name="vault_sync_pull">Tarik &amp; Gabung</string>
+    <string name="vault_sync_save">Simpan Sync</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_remove">Hapus</string>
+    <string name="action_install">Pasang</string>
+    <string name="action_installed">Terpasang</string>
+    <string name="action_uninstall">Copot</string>
+    <string name="action_chapters">Daftar Bab</string>
+    <string name="action_add_library">+ Pustaka</string>
+    <string name="action_read">Baca</string>
+    <string name="action_close">Tutup</string>
+</resources>

@@ -1,0 +1,40 @@
+name: MSync Android APK (Clean / AppGallery Ready)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "apps/android/**"
+      - ".github/workflows/android-release.yml"
+  pull_request:
+    paths:
+      - "apps/android/**"
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run JVM unit tests & assemble APKs
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
+      - name: Audit merged Release manifest permissions
+        run: |
+          MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          grep "uses-permission" "$MANIFEST" || true
+          ! grep -E "REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|WRITE_EXTERNAL_STORAGE|shizuku" "$MANIFEST"
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: msync-android-apks
+          path: |
+            apps/android/app/build/outputs/apk/debug/*.apk
+            apps/android/app/build/outputs/apk/release/*.apk
