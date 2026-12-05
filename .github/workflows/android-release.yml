@@ -47,8 +47,9 @@ jobs:
       - name: Audit merged Release manifest permissions
         run: |
           MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
-          grep "uses-permission" "$MANIFEST" || true
-          ! grep -E "REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|WRITE_EXTERNAL_STORAGE|shizuku" "$MANIFEST"
+          PERMS="$(grep "<uses-permission" "$MANIFEST" || true)"
+          echo "$PERMS"
+          ! echo "$PERMS" | grep -E "REQUEST_INSTALL_PACKAGES|QUERY_ALL_PACKAGES|WRITE_EXTERNAL_STORAGE|shizuku"
       - name: Prepare release APK asset
         id: pkg
         shell: bash
