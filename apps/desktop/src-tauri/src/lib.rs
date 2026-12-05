@@ -47,10 +47,30 @@ pub struct CompactSummary {
     pub archives: Vec<String>,
 }
 
+const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
+
 fn validate_http_url(url: &str) -> Result<(), String> {
-    let lower = url.trim().to_ascii_lowercase();
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
         return Err("Only http:// and https:// URLs are permitted".into());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("URL must not contain control characters".into());
+    }
+    Ok(())
+}
+
+fn validate_header(name: &str, value: &str) -> Result<(), String> {
+    if name.trim().is_empty()
+        || name.chars().any(|c| c.is_control() || c == ':' || c.is_whitespace())
+    {
+        return Err(format!("Invalid HTTP header name: {name}"));
+    }
+    if value.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+        return Err(format!("Invalid HTTP header value for {name}"));
     }
     Ok(())
 }
@@ -62,21 +82,30 @@ async fn msync_native_fetch(req: NativeFetchRequest) -> Result<NativeFetchRespon
         .map_err(|e| format!("Invalid HTTP method: {e}"))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
         .build()
         .map_err(|e| e.to_string())?;
 
     let mut builder = client.request(method, req.url.trim());
     for (k, v) in &req.headers {
+        validate_header(k, v)?;
         builder = builder.header(k.as_str(), v.as_str());
     }
     if let Some(ref b64) = req.body_base64 {
         let raw = BASE64
             .decode(b64.trim())
             .map_err(|e| format!("Invalid body base64: {e}"))?;
+        if raw.len() > MAX_REQUEST_BODY_BYTES {
+            return Err(format!(
+                "Request body exceeds limit ({} bytes > {} bytes)",
+                raw.len(),
+                MAX_REQUEST_BODY_BYTES
+            ));
+        }
         builder = builder.body(raw);
     }
 
-    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    let mut resp = builder.send().await.map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     let content_type = resp
         .headers()
@@ -84,7 +113,22 @@ async fn msync_native_fetch(req: NativeFetchRequest) -> Result<NativeFetchRespon
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_string();
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_RESPONSE_BODY_BYTES {
+            return Err(format!(
+                "Response exceeds limit ({len} bytes > {MAX_RESPONSE_BODY_BYTES} bytes)"
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY_BYTES {
+            return Err(format!(
+                "Response stream exceeded limit ({MAX_RESPONSE_BODY_BYTES} bytes)"
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     Ok(NativeFetchResponse {
         status,
         content_type,
@@ -106,10 +150,15 @@ fn collect_loose_dirs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> 
     let mut subdirs = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        // Never follow symlinks during recursive download directory traversal.
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
+        if file_type.is_dir() {
             subdirs.push(path);
-        } else if is_image_file(&path) {
+        } else if file_type.is_file() && is_image_file(&path) {
             has_images = true;
         }
     }
