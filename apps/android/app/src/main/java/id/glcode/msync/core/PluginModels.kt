@@ -227,8 +227,31 @@ data class ProfileRegistry(
 
 @Immutable
 @Serializable
+enum class SyncBackend {
+    WEBDAV,
+    S3,
+}
+
+@Immutable
+@Serializable
+data class ChapterProgressState(
+    val chapterKey: String,
+    val workId: String,
+    val chapterUrl: String = "",
+    val chapterName: String = "",
+    val chapterNumber: Double? = null,
+    val lastPageRead: Int = 0,
+    val totalPages: Int = 0,
+    val read: Boolean = false,
+    val updatedAtMs: Long = 0L,
+)
+
+@Immutable
+@Serializable
 data class SyncConfig(
+    val backend: SyncBackend = SyncBackend.WEBDAV,
     val webDavBaseUrl: String = "",
+    val s3Region: String = "auto",
     val username: String = "",
     val password: String = "",
     val e2ePassphrase: String = "",
@@ -242,4 +265,5 @@ data class ProfileDataSnapshot(
     val repos: List<SavedRepo> = emptyList(),
     val installedPlugins: List<InstalledPlugin> = emptyList(),
     val syncConfig: SyncConfig = SyncConfig(),
+    val chapterProgress: Map<String, ChapterProgressState> = emptyMap(),
 )

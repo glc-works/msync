@@ -12,7 +12,7 @@ Panduan lengkap untuk mendaftarkan **MSync** ke **Huawei AppGallery Connect** (h
 | **Package Name** | `id.glcode.msync` |
 | **App Category** | `Books & Reference` → `Comics` (atau `Tools` → `Document Reader`) |
 | **Default Language** | English (`en-US`) + Indonesian (`id-ID`) |
-| **APK / AAB File** | Download `msync-android-v0.1.1.aab` (atau `.apk`) dari [GitHub Releases](https://github.com/glc-works/msync/releases/tag/android-v0.1.1) |
+| **APK / AAB File** | Download `msync-android-v0.2.0.aab` (atau `.apk`) dari [GitHub Releases](https://github.com/glc-works/msync/releases/tag/android-v0.2.0) |
 | **Signing Key Alias** | `msync-release` (RSA 4096-bit, `SHA256withRSA`, valid s/d 2054) |
 | **SHA-256 Certificate Fingerprint** | `2F:21:9D:71:AA:ED:F1:C0:EA:CF:CF:F6:1F:B6:AB:AD:22:D1:5D:89:33:62:67:6A:F6:DF:FD:57:2B:68:A7:0D` |
 | **SHA-1 Certificate Fingerprint** | `8D:E5:59:90:9D:76:BF:DB:29:75:31:A4:9E:38:95:8D:3F:2C:D7:07` |

@@ -52,12 +52,19 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -71,6 +78,7 @@ import coil3.request.ImageRequest
 import id.glcode.msync.core.CbzPageEntry
 import id.glcode.msync.core.CbzReaderEngine
 import id.glcode.msync.core.ChapterItem
+import id.glcode.msync.core.ChapterProgressState
 import id.glcode.msync.core.DEFAULT_PROFILE_ID
 import id.glcode.msync.core.InstalledPlugin
 import id.glcode.msync.core.LibraryWork
@@ -81,16 +89,20 @@ import id.glcode.msync.core.ProfileDataSnapshot
 import id.glcode.msync.core.ProfileRegistry
 import id.glcode.msync.core.SearchItem
 import id.glcode.msync.core.SourcePluginKind
+import id.glcode.msync.core.SyncBackend
 import id.glcode.msync.core.SyncConfig
+import id.glcode.msync.core.TachibkEngine
 import id.glcode.msync.core.VaultCrypto
 import id.glcode.msync.core.WebDavSyncV1Client
 import id.glcode.msync.data.MsyncAppStore
 import id.glcode.msync.ui.MsyncTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Request
 import java.util.UUID
 
 private enum class MainTab { LIBRARY, READER, SOURCES, VAULT }
@@ -98,8 +110,19 @@ private enum class MainTab { LIBRARY, READER, SOURCES, VAULT }
 @Immutable
 private sealed interface ReaderSource {
     data object Empty : ReaderSource
-    data class LocalCbz(val title: String, val pages: List<CbzPageEntry>) : ReaderSource
+    data class LocalCbz(
+        val chapterKey: String,
+        val workId: String,
+        val title: String,
+        val pages: List<CbzPageEntry>,
+    ) : ReaderSource
     data class OnlineChapter(
+        val chapterKey: String,
+        val workId: String,
+        val seriesTitle: String,
+        val chapterName: String,
+        val chapterUrl: String,
+        val chapterNumber: Double?,
         val title: String,
         val pageUrls: List<String>,
         val headers: Map<String, String>,
@@ -245,7 +268,14 @@ private fun MsyncAppRoot(
                     }
                 }
                 val headers = (plugin.bundle as? PluginBundle.DeclarativeHtml)?.headers.orEmpty()
+                val chapterUrl = chapter.url.ifBlank { chapter.id }
                 readerSource = ReaderSource.OnlineChapter(
+                    chapterKey = "${work.workId}|$chapterUrl",
+                    workId = work.workId,
+                    seriesTitle = work.title,
+                    chapterName = chapter.name,
+                    chapterUrl = chapterUrl,
+                    chapterNumber = chapter.chapterNumber,
                     title = "${work.title} — ${chapter.name}",
                     pageUrls = pages.pageUrls,
                     headers = headers,
@@ -325,8 +355,16 @@ private fun MsyncAppRoot(
                 )
                 MainTab.READER -> ReaderScreen(
                     readerSource = readerSource,
+                    chapterProgress = profileData.chapterProgress,
                     onOpenLocalCbz = { loaded ->
                         readerSource = loaded
+                    },
+                    onSaveProgress = { progress ->
+                        updateProfileData { snap ->
+                            snap.copy(
+                                chapterProgress = snap.chapterProgress + (progress.chapterKey to progress),
+                            )
+                        }
                     },
                 )
                 MainTab.SOURCES -> SourcesScreen(
@@ -347,8 +385,7 @@ private fun MsyncAppRoot(
                 MainTab.VAULT -> VaultAndSyncScreen(
                     registry = registry,
                     activeProfile = activeProfile,
-                    syncConfig = profileData.syncConfig,
-                    libraryWorks = profileData.library,
+                    profileData = profileData,
                     deviceId = deviceId,
                     onSaveRegistry = { nextReg ->
                         registry = nextReg
@@ -358,6 +395,7 @@ private fun MsyncAppRoot(
                     onSaveSyncConfig = { nextCfg ->
                         updateProfileData { it.copy(syncConfig = nextCfg) }
                     },
+                    onUpdateProfileData = ::updateProfileData,
                 )
             }
         }
@@ -510,13 +548,75 @@ private fun LibraryScreen(
 @Composable
 private fun ReaderScreen(
     readerSource: ReaderSource,
+    chapterProgress: Map<String, ChapterProgressState>,
     onOpenLocalCbz: (ReaderSource.LocalCbz) -> Unit,
+    onSaveProgress: (ChapterProgressState) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var webtoonMode by remember { mutableStateOf(true) }
-    var pageIndex by remember(readerSource) { mutableIntStateOf(0) }
+    var showControls by remember { mutableStateOf(true) }
     var dimAlpha by remember { mutableFloatStateOf(0f) }
+    var savingCbz by remember { mutableStateOf(false) }
+
+    val currentKey = when (readerSource) {
+        ReaderSource.Empty -> ""
+        is ReaderSource.LocalCbz -> readerSource.chapterKey
+        is ReaderSource.OnlineChapter -> readerSource.chapterKey
+    }
+    val totalPages = when (readerSource) {
+        ReaderSource.Empty -> 0
+        is ReaderSource.LocalCbz -> readerSource.pages.size
+        is ReaderSource.OnlineChapter -> readerSource.pageUrls.size
+    }
+    val initialResumePage = remember(currentKey, totalPages) {
+        val saved = chapterProgress[currentKey]?.lastPageRead ?: 0
+        if (totalPages > 0) saved.coerceIn(0, totalPages - 1) else 0
+    }
+    var pageIndex by remember(currentKey) { mutableIntStateOf(initialResumePage) }
+    var zoomScale by remember(currentKey, pageIndex) { mutableFloatStateOf(1f) }
+    var zoomOffset by remember(currentKey, pageIndex) { mutableStateOf(Offset.Zero) }
+
+    fun persistPage(idx: Int) {
+        if (totalPages <= 0) return
+        val clamped = idx.coerceIn(0, totalPages - 1)
+        val isRead = clamped >= totalPages - 1
+        val now = System.currentTimeMillis()
+        when (readerSource) {
+            ReaderSource.Empty -> Unit
+            is ReaderSource.LocalCbz -> onSaveProgress(
+                ChapterProgressState(
+                    chapterKey = readerSource.chapterKey,
+                    workId = readerSource.workId,
+                    chapterUrl = readerSource.chapterKey,
+                    chapterName = readerSource.title,
+                    lastPageRead = clamped,
+                    totalPages = totalPages,
+                    read = isRead,
+                    updatedAtMs = now,
+                ),
+            )
+            is ReaderSource.OnlineChapter -> onSaveProgress(
+                ChapterProgressState(
+                    chapterKey = readerSource.chapterKey,
+                    workId = readerSource.workId,
+                    chapterUrl = readerSource.chapterUrl,
+                    chapterName = readerSource.chapterName,
+                    chapterNumber = readerSource.chapterNumber,
+                    lastPageRead = clamped,
+                    totalPages = totalPages,
+                    read = isRead,
+                    updatedAtMs = now,
+                ),
+            )
+        }
+    }
+
+    LaunchedEffect(currentKey, pageIndex, webtoonMode) {
+        if (!webtoonMode && totalPages > 0) {
+            persistPage(pageIndex)
+        }
+    }
 
     val openCbzLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -532,7 +632,15 @@ private fun ReaderScreen(
                 if (loaded.pages.isEmpty()) {
                     Toast.makeText(context, "Archive contains 0 image pages", Toast.LENGTH_SHORT).show()
                 } else {
-                    onOpenLocalCbz(ReaderSource.LocalCbz(loaded.title, loaded.pages))
+                    val key = "local_cbz|${loaded.title}"
+                    onOpenLocalCbz(
+                        ReaderSource.LocalCbz(
+                            chapterKey = key,
+                            workId = "local_${loaded.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(24)}",
+                            title = loaded.title,
+                            pages = loaded.pages,
+                        ),
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -542,46 +650,107 @@ private fun ReaderScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Button(onClick = { openCbzLauncher.launch(arrayOf("application/zip", "application/x-cbz", "*/*")) }) {
-                Text(stringResource(R.string.reader_open_cbz))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = webtoonMode,
-                    onClick = { webtoonMode = true },
-                    label = { Text(stringResource(R.string.reader_mode_webtoon)) },
-                )
-                FilterChip(
-                    selected = !webtoonMode,
-                    onClick = { webtoonMode = false },
-                    label = { Text(stringResource(R.string.reader_mode_paged)) },
-                )
+    val saveCbzLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        val online = readerSource as? ReaderSource.OnlineChapter ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        savingCbz = true
+        scope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    withTimeout(120_000L) {
+                        val downloaded = online.pageUrls.mapIndexed { idx, rawUrl ->
+                            require(rawUrl.startsWith("https://")) { "Only HTTPS page URLs are supported" }
+                            val req = Request.Builder().url(rawUrl).get().apply {
+                                online.headers.forEach { (k, v) -> header(k, v) }
+                            }.build()
+                            val bytes = PluginEngine.defaultHttpClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) error("Page ${idx + 1} HTTP ${resp.code}")
+                                resp.body?.bytes() ?: error("Empty page ${idx + 1}")
+                            }
+                            val ext = rawUrl.substringBefore('?').substringAfterLast('.', "jpg").lowercase()
+                            CbzPageEntry(name = "${(idx + 1).toString().padStart(4, '0')}.$ext", bytes = bytes)
+                        }
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            CbzReaderEngine.packCbz(
+                                seriesTitle = online.seriesTitle,
+                                chapterTitle = online.chapterName,
+                                pages = downloaded,
+                                output = out,
+                            )
+                        } ?: error("Cannot write destination .cbz file")
+                        downloaded.size
+                    }
+                }
+                Toast.makeText(context, "Saved $count pages to .cbz", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "Save .cbz failed: ${e.message}", Toast.LENGTH_LONG).show()
+            } finally {
+                savingCbz = false
             }
         }
+    }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("Dim", style = MaterialTheme.typography.labelMedium)
-            Slider(
-                value = dimAlpha,
-                onValueChange = { dimAlpha = it },
-                valueRange = 0f..0.7f,
-                modifier = Modifier.weight(1f),
-            )
-            Text("${(dimAlpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (showControls || readerSource == ReaderSource.Empty) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { openCbzLauncher.launch(arrayOf("application/zip", "application/x-cbz", "*/*")) }) {
+                        Text(stringResource(R.string.reader_open_cbz))
+                    }
+                    if (readerSource is ReaderSource.OnlineChapter && readerSource.pageUrls.isNotEmpty()) {
+                        OutlinedButton(
+                            enabled = !savingCbz,
+                            onClick = {
+                                val safeName = "${readerSource.seriesTitle} - ${readerSource.chapterName}"
+                                    .replace(Regex("""[^a-zA-Z0-9._ -]"""), "_")
+                                    .take(64)
+                                saveCbzLauncher.launch("$safeName.cbz")
+                            },
+                        ) {
+                            Text(if (savingCbz) "…" else stringResource(R.string.reader_save_cbz))
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = webtoonMode,
+                        onClick = { webtoonMode = true },
+                        label = { Text(stringResource(R.string.reader_mode_webtoon)) },
+                    )
+                    FilterChip(
+                        selected = !webtoonMode,
+                        onClick = { webtoonMode = false },
+                        label = { Text(stringResource(R.string.reader_mode_paged)) },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Dim", style = MaterialTheme.typography.labelMedium)
+                Slider(
+                    value = dimAlpha,
+                    onValueChange = { dimAlpha = it },
+                    valueRange = 0f..0.7f,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("${(dimAlpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -600,7 +769,23 @@ private fun ReaderScreen(
                 }
                 is ReaderSource.LocalCbz -> {
                     if (webtoonMode) {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialResumePage)
+                        LaunchedEffect(listState, currentKey) {
+                            snapshotFlow { listState.firstVisibleItemIndex }
+                                .distinctUntilChanged()
+                                .collect { idx ->
+                                    pageIndex = idx
+                                    persistPage(idx)
+                                }
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(currentKey) {
+                                    detectTapGestures(onTap = { showControls = !showControls })
+                                },
+                        ) {
                             itemsIndexed(readerSource.pages, key = { idx, p -> "${idx}_${p.name}" }) { _, page ->
                                 LocalCbzImage(page)
                             }
@@ -608,15 +793,54 @@ private fun ReaderScreen(
                     } else {
                         val safeIdx = pageIndex.coerceIn(0, readerSource.pages.lastIndex.coerceAtLeast(0))
                         Column(modifier = Modifier.fillMaxSize()) {
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                LocalCbzImage(readerSource.pages[safeIdx])
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .pointerInput(currentKey, safeIdx, zoomScale) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            val nextScale = (zoomScale * zoom).coerceIn(1f, 3f)
+                                            zoomScale = nextScale
+                                            zoomOffset = if (nextScale > 1.05f) zoomOffset + pan else Offset.Zero
+                                        }
+                                    }
+                                    .pointerInput(currentKey, safeIdx, readerSource.pages.size) {
+                                        detectTapGestures(
+                                            onDoubleTap = {
+                                                zoomScale = if (zoomScale > 1.1f) 1f else 2.2f
+                                                zoomOffset = Offset.Zero
+                                            },
+                                            onTap = { tap ->
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                when {
+                                                    tap.x < w * 0.30f -> if (safeIdx > 0) pageIndex = safeIdx - 1
+                                                    tap.x > w * 0.70f -> if (safeIdx < readerSource.pages.lastIndex) pageIndex = safeIdx + 1
+                                                    else -> showControls = !showControls
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier.graphicsLayer(
+                                        scaleX = zoomScale,
+                                        scaleY = zoomScale,
+                                        translationX = zoomOffset.x,
+                                        translationY = zoomOffset.y,
+                                    ),
+                                ) {
+                                    LocalCbzImage(readerSource.pages[safeIdx])
+                                }
                             }
-                            PagedNavFooter(
-                                index = safeIdx,
-                                total = readerSource.pages.size,
-                                onPrev = { if (safeIdx > 0) pageIndex = safeIdx - 1 },
-                                onNext = { if (safeIdx < readerSource.pages.lastIndex) pageIndex = safeIdx + 1 },
-                            )
+                            if (showControls) {
+                                PagedNavFooter(
+                                    index = safeIdx,
+                                    total = readerSource.pages.size,
+                                    onPrev = { if (safeIdx > 0) pageIndex = safeIdx - 1 },
+                                    onNext = { if (safeIdx < readerSource.pages.lastIndex) pageIndex = safeIdx + 1 },
+                                )
+                            }
                         }
                     }
                 }
@@ -627,7 +851,23 @@ private fun ReaderScreen(
                         }.build()
                     }
                     if (webtoonMode) {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialResumePage)
+                        LaunchedEffect(listState, currentKey) {
+                            snapshotFlow { listState.firstVisibleItemIndex }
+                                .distinctUntilChanged()
+                                .collect { idx ->
+                                    pageIndex = idx
+                                    persistPage(idx)
+                                }
+                        }
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(currentKey) {
+                                    detectTapGestures(onTap = { showControls = !showControls })
+                                },
+                        ) {
                             itemsIndexed(readerSource.pageUrls, key = { idx, u -> "${idx}_$u" }) { _, url ->
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
@@ -643,7 +883,35 @@ private fun ReaderScreen(
                     } else {
                         val safeIdx = pageIndex.coerceIn(0, readerSource.pageUrls.lastIndex.coerceAtLeast(0))
                         Column(modifier = Modifier.fillMaxSize()) {
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .pointerInput(currentKey, safeIdx, zoomScale) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            val nextScale = (zoomScale * zoom).coerceIn(1f, 3f)
+                                            zoomScale = nextScale
+                                            zoomOffset = if (nextScale > 1.05f) zoomOffset + pan else Offset.Zero
+                                        }
+                                    }
+                                    .pointerInput(currentKey, safeIdx, readerSource.pageUrls.size) {
+                                        detectTapGestures(
+                                            onDoubleTap = {
+                                                zoomScale = if (zoomScale > 1.1f) 1f else 2.2f
+                                                zoomOffset = Offset.Zero
+                                            },
+                                            onTap = { tap ->
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                when {
+                                                    tap.x < w * 0.30f -> if (safeIdx > 0) pageIndex = safeIdx - 1
+                                                    tap.x > w * 0.70f -> if (safeIdx < readerSource.pageUrls.lastIndex) pageIndex = safeIdx + 1
+                                                    else -> showControls = !showControls
+                                                }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
                                         .data(readerSource.pageUrls[safeIdx])
@@ -651,15 +919,24 @@ private fun ReaderScreen(
                                         .build(),
                                     contentDescription = null,
                                     contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer(
+                                            scaleX = zoomScale,
+                                            scaleY = zoomScale,
+                                            translationX = zoomOffset.x,
+                                            translationY = zoomOffset.y,
+                                        ),
                                 )
                             }
-                            PagedNavFooter(
-                                index = safeIdx,
-                                total = readerSource.pageUrls.size,
-                                onPrev = { if (safeIdx > 0) pageIndex = safeIdx - 1 },
-                                onNext = { if (safeIdx < readerSource.pageUrls.lastIndex) pageIndex = safeIdx + 1 },
-                            )
+                            if (showControls) {
+                                PagedNavFooter(
+                                    index = safeIdx,
+                                    total = readerSource.pageUrls.size,
+                                    onPrev = { if (safeIdx > 0) pageIndex = safeIdx - 1 },
+                                    onNext = { if (safeIdx < readerSource.pageUrls.lastIndex) pageIndex = safeIdx + 1 },
+                                )
+                            }
                         }
                     }
                 }
@@ -1052,25 +1329,83 @@ private fun SourcesScreen(
 private fun VaultAndSyncScreen(
     registry: ProfileRegistry,
     activeProfile: ProfileConfig,
-    syncConfig: SyncConfig,
-    libraryWorks: List<LibraryWork>,
+    profileData: ProfileDataSnapshot,
     deviceId: String,
     onSaveRegistry: (ProfileRegistry) -> Unit,
     onSwitchProfile: (String) -> Unit,
     onSaveSyncConfig: (SyncConfig) -> Unit,
+    onUpdateProfileData: ((ProfileDataSnapshot) -> ProfileDataSnapshot) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val syncConfig = profileData.syncConfig
 
     var showCreateProfile by remember { mutableStateOf(false) }
     var showPinUnlock by remember { mutableStateOf(false) }
 
+    var backend by remember(activeProfile.profileId) { mutableStateOf(syncConfig.backend) }
     var webDavUrl by remember(activeProfile.profileId) { mutableStateOf(syncConfig.webDavBaseUrl) }
+    var s3Region by remember(activeProfile.profileId) { mutableStateOf(syncConfig.s3Region.ifBlank { "auto" }) }
     var username by remember(activeProfile.profileId) { mutableStateOf(syncConfig.username) }
     var password by remember(activeProfile.profileId) { mutableStateOf(syncConfig.password) }
     var passphrase by remember(activeProfile.profileId) { mutableStateOf(syncConfig.e2ePassphrase) }
     var syncBusy by remember { mutableStateOf(false) }
     var syncOutput by remember { mutableStateOf<String?>(null) }
+    var migrationOutput by remember { mutableStateOf<String?>(null) }
+
+    fun currentConfig(): SyncConfig = syncConfig.copy(
+        backend = backend,
+        webDavBaseUrl = webDavUrl.trim(),
+        s3Region = s3Region.trim().ifBlank { "auto" },
+        username = username.trim(),
+        password = password,
+        e2ePassphrase = passphrase,
+    )
+
+    val importTachibkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Cannot read selected .tachibk file")
+                    TachibkEngine.importTachibk(bytes)
+                }
+                onUpdateProfileData { snap -> TachibkEngine.mergeIntoProfile(snap, imported) }
+                migrationOutput = "Imported ${imported.importedWorksCount} titles & ${imported.importedChaptersCount} chapter progress records."
+                Toast.makeText(context, migrationOutput, Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                migrationOutput = "Import failed: ${e.message ?: e::class.simpleName}"
+            }
+        }
+    }
+
+    val exportTachibkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val snap = profileData
+                val byteCount = withContext(Dispatchers.IO) {
+                    val bytes = TachibkEngine.exportTachibk(snap.library, snap.chapterProgress)
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("Cannot write destination .tachibk file")
+                    bytes.size
+                }
+                migrationOutput = "Exported ${snap.library.size} titles & ${snap.chapterProgress.size} chapters (${byteCount} B)."
+                Toast.makeText(context, "Exported .tachibk backup", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                migrationOutput = "Export failed: ${e.message ?: e::class.simpleName}"
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -1119,28 +1454,57 @@ private fun VaultAndSyncScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.vault_sync_title), style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Namespace: ${activeProfile.syncDevicesPrefix()}/$deviceId · Seq #${syncConfig.headSeq}",
+                        "Namespace: ${activeProfile.syncDevicesPrefix()}/$deviceId · Seq #${syncConfig.headSeq} · ${profileData.chapterProgress.size} chapters tracked",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = backend == SyncBackend.WEBDAV,
+                            onClick = { backend = SyncBackend.WEBDAV },
+                            label = { Text(stringResource(R.string.vault_sync_webdav)) },
+                        )
+                        FilterChip(
+                            selected = backend == SyncBackend.S3,
+                            onClick = { backend = SyncBackend.S3 },
+                            label = { Text(stringResource(R.string.vault_sync_s3)) },
+                        )
+                    }
                     OutlinedTextField(
                         value = webDavUrl,
                         onValueChange = { webDavUrl = it },
-                        label = { Text("WebDAV HTTPS Base URL (Nextcloud / GLC Drive)") },
+                        label = {
+                            Text(
+                                if (backend == SyncBackend.S3) {
+                                    "S3 / R2 HTTPS Bucket URL (https://endpoint/bucket/msync)"
+                                } else {
+                                    "WebDAV HTTPS Base URL (Nextcloud / GLC Drive)"
+                                },
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (backend == SyncBackend.S3) {
+                        OutlinedTextField(
+                            value = s3Region,
+                            onValueChange = { s3Region = it },
+                            label = { Text("S3 Region (e.g. auto, us-east-1)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     OutlinedTextField(
                         value = username,
                         onValueChange = { username = it },
-                        label = { Text("Username") },
+                        label = { Text(if (backend == SyncBackend.S3) "Access Key ID" else "Username") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Password / App Token") },
+                        label = { Text(if (backend == SyncBackend.S3) "Secret Access Key" else "Password / App Token") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -1148,21 +1512,14 @@ private fun VaultAndSyncScreen(
                     OutlinedTextField(
                         value = passphrase,
                         onValueChange = { passphrase = it },
-                        label = { Text("E2E MSE2 Passphrase (AES-256-GCM)") },
+                        label = { Text("E2E MSE2 Passphrase (AES-256-GCM 120k)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
-                            onSaveSyncConfig(
-                                syncConfig.copy(
-                                    webDavBaseUrl = webDavUrl.trim(),
-                                    username = username.trim(),
-                                    password = password,
-                                    e2ePassphrase = passphrase,
-                                ),
-                            )
+                            onSaveSyncConfig(currentConfig())
                             Toast.makeText(context, "Sync config saved", Toast.LENGTH_SHORT).show()
                         }) {
                             Text(stringResource(R.string.vault_sync_save))
@@ -1170,12 +1527,7 @@ private fun VaultAndSyncScreen(
                         Button(
                             enabled = !syncBusy && webDavUrl.isNotBlank(),
                             onClick = {
-                                val cfg = syncConfig.copy(
-                                    webDavBaseUrl = webDavUrl.trim(),
-                                    username = username.trim(),
-                                    password = password,
-                                    e2ePassphrase = passphrase,
-                                )
+                                val cfg = currentConfig()
                                 onSaveSyncConfig(cfg)
                                 syncBusy = true
                                 syncOutput = null
@@ -1183,20 +1535,21 @@ private fun VaultAndSyncScreen(
                                     try {
                                         val head = withContext(Dispatchers.IO) {
                                             withTimeout(30_000L) {
-                                                WebDavSyncV1Client.pushSnapshot(
+                                                WebDavSyncV1Client.push(
                                                     profile = activeProfile,
                                                     syncConfig = cfg,
                                                     deviceId = deviceId,
-                                                    works = libraryWorks,
+                                                    works = profileData.library,
+                                                    chapterProgress = profileData.chapterProgress,
                                                 )
                                             }
                                         }
-                                        onSaveSyncConfig(cfg.copy(headSeq = head.seq))
-                                        syncOutput = "Pushed seq #${head.seq} (${head.opsFile}, encrypted=${head.encrypted})"
+                                        onSaveSyncConfig(cfg.copy(headSeq = head.effectiveSeq))
+                                        syncOutput = "Pushed seq #${head.effectiveSeq} (${head.snapshotFile}, encrypted=${head.encrypted})"
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        syncOutput = "Sync failed: ${e.message ?: e::class.simpleName}"
+                                        syncOutput = "Push failed: ${e.message ?: e::class.simpleName}"
                                     } finally {
                                         syncBusy = false
                                     }
@@ -1206,8 +1559,65 @@ private fun VaultAndSyncScreen(
                             Text(stringResource(R.string.vault_sync_push))
                         }
                     }
+                    OutlinedButton(
+                        enabled = !syncBusy && webDavUrl.isNotBlank(),
+                        onClick = {
+                            val cfg = currentConfig()
+                            onSaveSyncConfig(cfg)
+                            syncBusy = true
+                            syncOutput = null
+                            scope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        withTimeout(45_000L) {
+                                            WebDavSyncV1Client.pullAndMerge(
+                                                profile = activeProfile,
+                                                syncConfig = cfg,
+                                                deviceId = deviceId,
+                                                localSnapshot = profileData.copy(syncConfig = cfg),
+                                            )
+                                        }
+                                    }
+                                    onUpdateProfileData { result.mergedSnapshot.copy(syncConfig = cfg) }
+                                    syncOutput = "Pulled ${result.peersSynced} peer(s): ${result.operationsApplied} applied, ${result.skippedStale} stale skipped."
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    syncOutput = "Pull failed: ${e.message ?: e::class.simpleName}"
+                                } finally {
+                                    syncBusy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.vault_sync_pull))
+                    }
                     if (!syncOutput.isNullOrBlank()) {
                         Text(syncOutput.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        item(key = "vault_migration") {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.vault_migration_title), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(R.string.vault_migration_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { importTachibkLauncher.launch(arrayOf("*/*")) }) {
+                            Text(stringResource(R.string.vault_import_tachibk))
+                        }
+                        OutlinedButton(onClick = { exportTachibkLauncher.launch("msync-${activeProfile.profileId}.tachibk") }) {
+                            Text(stringResource(R.string.vault_export_tachibk))
+                        }
+                    }
+                    if (!migrationOutput.isNullOrBlank()) {
+                        Text(migrationOutput.orEmpty(), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

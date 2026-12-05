@@ -86,7 +86,7 @@ jobs:
           mkdir -p dist
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != android-v* ]]; then
-            TAG="android-v0.1.1"
+            TAG="android-v0.2.0"
           fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
@@ -114,12 +114,13 @@ jobs:
         run: |
           TAG="${{ steps.pkg.outputs.tag }}"
           CERT_SHA256="${{ steps.sig.outputs.cert_sha256 }}"
-          NOTES="Production-signed clean native Android client (**id.glcode.msync**, ~1.8 MB R8 APK + AppGallery/Play AAB):
-          - Signed with GLC Works production release keystore (v1+v2+v3 APK signature; cert SHA-256: \`${CERT_SHA256}\`)
+          NOTES="Production-signed clean native Android client (**id.glcode.msync**, ~1.9 MB R8 APK + AppGallery/Play AAB):
+          - Signed with GLC Works production release keystore (v2+v3 APK signature; cert SHA-256: \`${CERT_SHA256}\`)
           - Zero \`eu.kanade.tachiyomi.*\` code, zero \`PathClassLoader\`, zero \`Shizuku\`, zero Google Play Services
           - Only 2 permissions: \`INTERNET\` and \`ACCESS_NETWORK_STATE\`
-          - Raster PNG mipmaps + adaptive icon + bilingual Privacy Policy (\`https://glc-works.github.io/msync/privacy.html\`)
-          - Portable Non-APK BYOR plugin repos (Ed25519 + SHA-256 verified), local \`.cbz\` reader (SAF), Stealth Multi-Profile Vault, and cross-platform MSE2 Sync v1"
+          - 2-way Sync v1 (Push + Pull & Merge) over **WebDAV** & **S3 / Cloudflare R2 (SigV4)** with 120k PBKDF2 **MSE2** AES-256-GCM E2E encryption interoperable with Mihon Sync & MSync Web
+          - 2-way **\`.tachibk\`** backup import & export (zero external protobuf deps) + offline chapter **Save \`.cbz\`** via SAF
+          - Reader auto-resume, Paged tap zones, pinch/double-tap zoom, Portable Non-APK BYOR plugins (Ed25519 + SHA-256), and bilingual Privacy Policy (\`https://glc-works.github.io/msync/privacy.html\`)"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else

@@ -40,4 +40,11 @@
     <string name="about_title">Tentang &amp; Privasi</string>
     <string name="about_body">Tanpa telemetri, tanpa iklan, tanpa situs bawaan. Hanya memakai izin INTERNET &amp; ACCESS_NETWORK_STATE.</string>
     <string name="about_privacy_policy">Kebijakan Privasi</string>
+    <string name="reader_save_cbz">Simpan .cbz</string>
+    <string name="vault_sync_webdav">WebDAV</string>
+    <string name="vault_sync_s3">S3 / R2</string>
+    <string name="vault_migration_title">Backup Mihon / Tachiyomi (.tachibk)</string>
+    <string name="vault_migration_body">Migrasi 2 arah untuk pustaka, tag, dan progres baca bab lewat pemilih berkas Android (tanpa izin penyimpanan).</string>
+    <string name="vault_import_tachibk">Impor .tachibk</string>
+    <string name="vault_export_tachibk">Ekspor .tachibk</string>
 </resources>

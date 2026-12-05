@@ -40,4 +40,11 @@
     <string name="about_title">About &amp; Privacy</string>
     <string name="about_body">Zero telemetry, zero ads, zero bundled sites. Only INTERNET &amp; ACCESS_NETWORK_STATE permissions are used.</string>
     <string name="about_privacy_policy">Privacy Policy</string>
+    <string name="reader_save_cbz">Save .cbz</string>
+    <string name="vault_sync_webdav">WebDAV</string>
+    <string name="vault_sync_s3">S3 / R2</string>
+    <string name="vault_migration_title">Mihon / Tachiyomi Backup (.tachibk)</string>
+    <string name="vault_migration_body">2-way migration of favorites, tags, and chapter reading progress via Android file picker (zero storage permission).</string>
+    <string name="vault_import_tachibk">Import .tachibk</string>
+    <string name="vault_export_tachibk">Export .tachibk</string>
 </resources>

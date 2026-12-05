@@ -109,4 +109,45 @@ object CbzReaderEngine {
         }
         return ta.size.compareTo(tb.size)
     }
+
+    /**
+     * Packs a chapter's image pages and `ComicInfo.xml` metadata into a standard `.cbz` archive.
+     */
+    fun packCbz(
+        seriesTitle: String,
+        chapterTitle: String,
+        pages: List<CbzPageEntry>,
+        output: java.io.OutputStream,
+    ) {
+        require(pages.isNotEmpty()) { "Cannot pack an empty chapter into .cbz" }
+        java.util.zip.ZipOutputStream(output).use { zos ->
+            val comicInfo = buildString {
+                append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+                append("<ComicInfo>\n")
+                append("  <Series>").append(escapeXml(seriesTitle)).append("</Series>\n")
+                append("  <Title>").append(escapeXml(chapterTitle)).append("</Title>\n")
+                append("  <PageCount>").append(pages.size).append("</PageCount>\n")
+                append("</ComicInfo>\n")
+            }
+            zos.putNextEntry(java.util.zip.ZipEntry("ComicInfo.xml"))
+            zos.write(comicInfo.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            pages.forEachIndexed { idx, page ->
+                val rawExt = page.name.substringAfterLast('.', "jpg").lowercase()
+                val ext = if (rawExt in IMAGE_EXTENSIONS) rawExt else "jpg"
+                val entryName = "${(idx + 1).toString().padStart(4, '0')}.$ext"
+                zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                zos.write(page.bytes)
+                zos.closeEntry()
+            }
+        }
+    }
+
+    private fun escapeXml(text: String): String =
+        text.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
 }
