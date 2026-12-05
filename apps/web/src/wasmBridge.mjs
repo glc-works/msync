@@ -87,6 +87,18 @@ export function createWasmBridge(mod) {
     decryptE2ePayloadBase64(secret, saltHex, envelopeBase64) {
       return mod.decrypt_e2e_payload_base64(secret, saltHex, envelopeBase64);
     },
+    verifySourceRepoIndex(reqJson) {
+      return mod.verify_source_repo_index(reqJson);
+    },
+    verifySourcePluginBundle(reqJson) {
+      return mod.verify_source_plugin_bundle(reqJson);
+    },
+    buildSourcePluginRequest(reqJson) {
+      return mod.build_source_plugin_request(reqJson);
+    },
+    parseSourcePluginResponse(reqJson) {
+      return mod.parse_source_plugin_response(reqJson);
+    },
   };
 }
 

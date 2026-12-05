@@ -5,6 +5,8 @@ export function add_profile(request_json: string): string;
 
 export function apply_sync_batch(request_json: string): string;
 
+export function build_source_plugin_request(request_json: string): string;
+
 export function canonicalize_tag(raw: string): string;
 
 export function compact_sync_ops(ops_json: string): string;
@@ -39,6 +41,8 @@ export function parse_chapter_number(name: string, explicit_number?: number | nu
 
 export function parse_s3_list_objects_keys(xml: string): string;
 
+export function parse_source_plugin_response(request_json: string): string;
+
 export function parse_webdav_hrefs(xml: string): string;
 
 export function read_cbz_entry_bytes(bytes: Uint8Array | number[], entry_name: string): Uint8Array;
@@ -49,12 +53,17 @@ export function sign_s3_request(request_json: string): string;
 
 export function unlock_profile_by_pin(request_json: string): string;
 
+export function verify_source_plugin_bundle(request_json: string): string;
+
+export function verify_source_repo_index(request_json: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly add_profile: (a: number, b: number) => [number, number];
     readonly apply_sync_batch: (a: number, b: number) => [number, number];
+    readonly build_source_plugin_request: (a: number, b: number) => [number, number];
     readonly canonicalize_tag: (a: number, b: number) => [number, number];
     readonly compact_sync_ops: (a: number, b: number) => [number, number];
     readonly decode_sync_ops_gzip_base64: (a: number, b: number) => [number, number];
@@ -72,13 +81,17 @@ export interface InitOutput {
     readonly pair_downloads: (a: number, b: number) => [number, number];
     readonly parse_chapter_number: (a: number, b: number, c: number, d: number) => [number, number];
     readonly parse_s3_list_objects_keys: (a: number, b: number) => [number, number];
+    readonly parse_source_plugin_response: (a: number, b: number) => [number, number];
     readonly parse_webdav_hrefs: (a: number, b: number) => [number, number];
     readonly read_cbz_entry_bytes: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly recommend_tags: (a: number, b: number) => [number, number];
     readonly sign_s3_request: (a: number, b: number) => [number, number];
     readonly unlock_profile_by_pin: (a: number, b: number) => [number, number];
+    readonly verify_source_plugin_bundle: (a: number, b: number) => [number, number];
+    readonly verify_source_repo_index: (a: number, b: number) => [number, number];
     readonly msync_add_profile: (a: number) => number;
     readonly msync_apply_sync_batch: (a: number) => number;
+    readonly msync_build_source_plugin_request: (a: number) => number;
     readonly msync_canonicalize_tag: (a: number) => number;
     readonly msync_decode_sync_ops_gzip_base64: (a: number) => number;
     readonly msync_decrypt_e2e_payload_base64: (a: number, b: number, c: number) => number;
@@ -94,11 +107,14 @@ export interface InitOutput {
     readonly msync_pair_downloads: (a: number) => number;
     readonly msync_parse_chapter_number: (a: number, b: number, c: number) => number;
     readonly msync_parse_s3_list_objects_keys: (a: number) => number;
+    readonly msync_parse_source_plugin_response: (a: number) => number;
     readonly msync_parse_webdav_hrefs: (a: number) => number;
     readonly msync_read_cbz_entry_base64: (a: number, b: number) => number;
     readonly msync_recommend_tags: (a: number) => number;
     readonly msync_sign_s3_request: (a: number) => number;
     readonly msync_unlock_profile_by_pin: (a: number) => number;
+    readonly msync_verify_source_plugin_bundle: (a: number) => number;
+    readonly msync_verify_source_repo_index: (a: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;
     readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;

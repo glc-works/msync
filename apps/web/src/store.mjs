@@ -114,3 +114,19 @@ export function loadProviderConfig() {
 export function saveProviderConfig(cfg) {
   writeJson("msync.v1.providers", cfg);
 }
+
+export function loadProfilePluginRepos(profileId) {
+  return readJson(`msync.v1.profile.${profileId}.pluginRepos`, []);
+}
+
+export function saveProfilePluginRepos(profileId, repos) {
+  writeJson(`msync.v1.profile.${profileId}.pluginRepos`, repos);
+}
+
+export function loadProfileInstalledPlugins(profileId) {
+  return readJson(`msync.v1.profile.${profileId}.installedPlugins`, []);
+}
+
+export function saveProfileInstalledPlugins(profileId, plugins) {
+  writeJson(`msync.v1.profile.${profileId}.installedPlugins`, plugins);
+}

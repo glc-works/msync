@@ -245,8 +245,52 @@
           </div>
         </section>
 
-        <!-- VIEW 4: SOURCES (SUWAYOMI & KOMGA) -->
+        <!-- VIEW 4: SOURCES (PORTABLE NON-APK PLUGINS + SUWAYOMI & KOMGA) -->
         <section class="view" id="view-sources" aria-label="External Sources">
+          <div class="panel stack" id="plugin-repo-panel" style="margin-bottom:20px;">
+            <div class="row-between">
+              <div>
+                <h2>Portable Non-APK Plugin Repos (BYOR)</h2>
+                <p class="muted" style="margin-bottom:0;">Zero bundled sites. Add any separate Ed25519-signed repository (<code>index.json</code>) or import a local <code>.msync-src.json</code> bundle — verified &amp; sandboxed inside Rust WASM (HTTPS-only, SSRF-blocked, SHA-256 checked, profile NSFW-isolated, no APK installs).</p>
+              </div>
+              <label class="btn btn-sm" for="input-local-plugin-bundle">Import .msync-src.json</label>
+              <input id="input-local-plugin-bundle" type="file" accept=".json,.msync-src.json,application/json" hidden />
+            </div>
+
+            <div class="section-grid">
+              <div class="field">
+                <label for="plugin-repo-url">Third-Party Repo Index URL (<code>https://…/index.json</code>)</label>
+                <input class="input" id="plugin-repo-url" placeholder="https://community-repo.example.org/index.json" />
+              </div>
+              <div class="field">
+                <label for="plugin-repo-key">Pinned Ed25519 Signing Key Hex (Optional, 64 hex chars)</label>
+                <input class="input mono" id="plugin-repo-key" placeholder="Optional trust pin (auto-pinned on first verify)" />
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary" id="btn-plugin-add-repo">+ Add &amp; Verify Repo</button>
+              <button class="btn" id="btn-plugin-refresh-repos">Refresh All Repos</button>
+            </div>
+
+            <div class="profile-list" id="plugin-repo-list"></div>
+
+            <div style="border-top:1px solid var(--border); padding-top:14px;" class="stack">
+              <div class="row-between">
+                <h3 style="margin:0; font-size:15px;">Installed Sandboxed Plugins (Active Profile)</h3>
+                <span class="muted" id="plugin-nsfw-badge" style="font-size:12px;"></span>
+              </div>
+              <div class="profile-list" id="plugin-installed-list"></div>
+              <div class="row">
+                <select class="select" id="plugin-active-select" style="flex:0 1 240px;" aria-label="Active portable source plugin">
+                  <option value="">No plugin installed yet</option>
+                </select>
+                <input class="input" id="plugin-search-query" placeholder="Search selected portable plugin…" style="flex:1 1 220px;" />
+                <button class="btn btn-primary" id="btn-plugin-search">Search Plugin</button>
+              </div>
+              <div id="plugin-error" style="color:var(--accent); font-size:13px;" hidden></div>
+            </div>
+          </div>
+
           <div class="panel stack" style="margin-bottom:20px;">
             <div>
               <h2>Connect Suwayomi or Komga Server</h2>

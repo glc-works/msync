@@ -3,6 +3,7 @@ import {
   MsyncSyncClient,
   SuwayomiProvider,
   KomgaProvider,
+  SourcePluginClient,
   GlcOAuthPkceClient,
   DEFAULT_GLC_OAUTH_CONFIG,
 } from "../../../packages/core-ts/src/index.mjs";
@@ -30,6 +31,10 @@ import {
   saveProfileSyncConfig,
   loadProviderConfig,
   saveProviderConfig,
+  loadProfilePluginRepos,
+  saveProfilePluginRepos,
+  loadProfileInstalledPlugins,
+  saveProfileInstalledPlugins,
 } from "./store.mjs";
 import {
   saveCbzForProfile,
@@ -709,7 +714,11 @@ function splitMergedWork(workId) {
 }
 
 function getOnlineProviderBinding(work) {
-  return (work.sourceBindings || []).find((b) => b.provider === "suwayomi" || b.provider === "komga") || null;
+  return (
+    (work.sourceBindings || []).find(
+      (b) => b.provider === "suwayomi" || b.provider === "komga" || b.provider === "msync_plugin",
+    ) || null
+  );
 }
 
 function openWorkDetail(work, { autoLoadChapters = false } = {}) {
@@ -1098,18 +1107,24 @@ function maybePreloadNextChapter() {
   if (nextItem.kind === "online") {
     const httpFetch = getRuntimeHttpFetch();
     const fetchPages =
-      nextItem.providerType === "komga"
-        ? new KomgaProvider({ baseUrl: nextItem.baseUrl, authHeader: nextItem.authHeader, httpFetch }).listBookPages(
-            nextItem.chapter.bookId,
-          )
-        : new SuwayomiProvider({
-            baseUrl: nextItem.baseUrl,
-            authHeader: nextItem.authHeader,
-            httpFetch,
-          }).listChapterPages(nextItem.chapter.mangaId, nextItem.chapter.chapterIndex);
+      nextItem.providerType === "msync_plugin" && nextItem.pluginBundle && state.bridge
+        ? new SourcePluginClient({ bridge: state.bridge, httpFetch }).pages({
+            bundle: nextItem.pluginBundle,
+            allowNsfw: activeProfileAllowsNsfw(),
+            chapterId: nextItem.chapter.id || nextItem.chapter.url,
+          })
+        : nextItem.providerType === "komga"
+          ? new KomgaProvider({ baseUrl: nextItem.baseUrl, authHeader: nextItem.authHeader, httpFetch }).listBookPages(
+              nextItem.chapter.bookId,
+            )
+          : new SuwayomiProvider({
+              baseUrl: nextItem.baseUrl,
+              authHeader: nextItem.authHeader,
+              httpFetch,
+            }).listChapterPages(nextItem.chapter.mangaId, nextItem.chapter.chapterIndex);
     fetchPages
       .then((info) => {
-        if (!nextItem.authHeader) {
+        if (!nextItem.authHeader && nextItem.providerType !== "msync_plugin") {
           for (const u of (info.pageUrls || []).slice(0, 4)) {
             const img = new Image();
             img.src = u;
@@ -1132,6 +1147,7 @@ async function openQueuedChapter(targetIndex) {
       providerType: item.providerType,
       baseUrl: item.baseUrl,
       authHeader: item.authHeader,
+      pluginBundle: item.pluginBundle || null,
       seriesTitle: item.seriesTitle,
       chapter: item.chapter,
       chapterQueue: q,
@@ -1411,6 +1427,7 @@ function onActiveProfileChanged() {
   renderVault();
   hydrateSyncForm();
   renderOfflineCbzShelf();
+  renderPortablePluginsPanel();
 }
 
 function lockToSafeProfile() {
@@ -2057,9 +2074,10 @@ function getProviderRuntimeConfig(binding = null) {
   };
 }
 
-async function resolvePageUrlsForReader(pageUrls, authHeader) {
+async function resolvePageUrlsForReader(pageUrls, authHeader, extraHeaders = null) {
   const isTauri = Boolean(window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke);
-  if (!authHeader && !isTauri) return pageUrls;
+  const hasExtra = extraHeaders && Object.keys(extraHeaders).length > 0;
+  if (!authHeader && !isTauri && !hasExtra) return pageUrls;
   const httpFetch = getRuntimeHttpFetch();
   const blobUrls = new Array(pageUrls.length);
   const concurrency = 4;
@@ -2068,9 +2086,11 @@ async function resolvePageUrlsForReader(pageUrls, authHeader) {
   async function worker() {
     while (cursor < pageUrls.length) {
       const idx = cursor++;
+      const headers = { ...(extraHeaders || {}) };
+      if (authHeader) headers.Authorization = authHeader;
       const res = await httpFetch(pageUrls[idx], {
         method: "GET",
-        headers: authHeader ? { Authorization: authHeader } : {},
+        headers,
       });
       if (!res.ok) {
         throw new Error(`Page ${idx + 1} failed: HTTP ${res.status}`);
@@ -2095,6 +2115,7 @@ async function openOnlineChapter({
   providerType,
   baseUrl,
   authHeader,
+  pluginBundle = null,
   seriesTitle,
   chapter,
   chapterQueue = null,
@@ -2112,19 +2133,27 @@ async function openOnlineChapter({
         : null;
     const pageInfo =
       preloaded ||
-      (providerType === "komga"
-        ? await new KomgaProvider({ baseUrl, authHeader, httpFetch }).listBookPages(chapter.bookId)
-        : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch }).listChapterPages(
-            chapter.mangaId,
-            chapter.chapterIndex,
-          ));
+      (providerType === "msync_plugin"
+        ? await new SourcePluginClient({ bridge: state.bridge, httpFetch }).pages({
+            bundle: pluginBundle,
+            allowNsfw: activeProfileAllowsNsfw(),
+            chapterId: chapter.id || chapter.url,
+          })
+        : providerType === "komga"
+          ? await new KomgaProvider({ baseUrl, authHeader, httpFetch }).listBookPages(chapter.bookId)
+          : await new SuwayomiProvider({ baseUrl, authHeader, httpFetch }).listChapterPages(
+              chapter.mangaId,
+              chapter.chapterIndex,
+            ));
 
     if (!pageInfo.pageUrls.length) {
-      showToast("Server returned 0 pages for this chapter.");
+      showToast("Source returned 0 pages for this chapter.");
       return;
     }
 
-    const resolvedUrls = await resolvePageUrlsForReader(pageInfo.pageUrls, authHeader);
+    const pluginHeaders =
+      providerType === "msync_plugin" && pluginBundle?.headers ? pluginBundle.headers : null;
+    const resolvedUrls = await resolvePageUrlsForReader(pageInfo.pageUrls, authHeader, pluginHeaders);
     revokeReaderUrls();
     $("modal-work-detail").classList.remove("open");
     const readerTitle = `${seriesTitle} — ${chapter.name}`;
@@ -2151,20 +2180,41 @@ async function loadWorkOnlineChapters(work, binding) {
   const { type, baseUrl, authHeader } = getProviderRuntimeConfig(binding);
   const httpFetch = getRuntimeHttpFetch();
 
-  if (!baseUrl) {
+  if (type !== "msync_plugin" && !baseUrl) {
     statusEl.textContent = "Set your Suwayomi or Komga Server Base URL in the Sources tab first.";
     statusEl.hidden = false;
     return;
   }
 
+  let pluginRecord = null;
+  if (type === "msync_plugin") {
+    pluginRecord = getInstalledPluginRecord(binding.pluginId);
+    if (!pluginRecord) {
+      statusEl.textContent = `Portable plugin '${binding.pluginId}' is not installed (or blocked by this profile's NSFW policy).`;
+      statusEl.hidden = false;
+      return;
+    }
+  }
+
   loadBtn.disabled = true;
-  statusEl.textContent = `Fetching chapters from ${type.toUpperCase()} (${baseUrl})…`;
+  statusEl.textContent =
+    type === "msync_plugin"
+      ? `Fetching chapters via sandboxed plugin ${pluginRecord.manifest.name}…`
+      : `Fetching chapters from ${type.toUpperCase()} (${baseUrl})…`;
   statusEl.hidden = false;
   listEl.innerHTML = "";
 
   try {
     let chapters = [];
-    if (type === "komga") {
+    if (type === "msync_plugin") {
+      const mangaId = binding.mangaId || binding.url;
+      if (!mangaId) throw new Error("Missing mangaId on portable plugin binding.");
+      chapters = await new SourcePluginClient({ bridge: state.bridge, httpFetch }).chapters({
+        bundle: pluginRecord.bundle,
+        allowNsfw: activeProfileAllowsNsfw(),
+        mangaId,
+      });
+    } else if (type === "komga") {
       const seriesId = binding.seriesId || binding.url;
       if (!seriesId) throw new Error("Missing Komga seriesId on source binding.");
       chapters = await new KomgaProvider({ baseUrl, authHeader, httpFetch }).listBooks(seriesId);
@@ -2180,7 +2230,7 @@ async function loadWorkOnlineChapters(work, binding) {
     }
 
     if (!chapters.length) {
-      statusEl.textContent = "Server returned 0 chapters.";
+      statusEl.textContent = "Source returned 0 chapters.";
       return;
     }
     statusEl.textContent = `${chapters.length} chapter(s) available — click Read to stream directly in MSync Reader.`;
@@ -2190,6 +2240,7 @@ async function loadWorkOnlineChapters(work, binding) {
       providerType: type,
       baseUrl,
       authHeader,
+      pluginBundle: pluginRecord ? pluginRecord.bundle : null,
       seriesTitle: work.canonicalTitle,
       chapter: ch,
     }));
@@ -2217,6 +2268,7 @@ async function loadWorkOnlineChapters(work, binding) {
           <div style="font-weight:600; font-size:13.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(ch.name)}</div>
           <div class="row" style="margin-top:4px; gap:6px;">
             ${badgeText ? `<span class="tag-badge">${escapeHtml(badgeText)}</span>` : ""}
+            ${ch.scanlator ? `<span class="tag-badge">${escapeHtml(ch.scanlator)}</span>` : ""}
             ${ch.pageCount ? `<span class="tag-badge">${ch.pageCount} pages</span>` : ""}
             ${ch.read ? `<span class="tag-badge sage">Read</span>` : ""}
           </div>
@@ -2228,6 +2280,7 @@ async function loadWorkOnlineChapters(work, binding) {
           providerType: type,
           baseUrl,
           authHeader,
+          pluginBundle: pluginRecord ? pluginRecord.bundle : null,
           seriesTitle: work.canonicalTitle,
           chapter: ch,
           chapterQueue: queue,
@@ -2397,6 +2450,429 @@ async function searchProvider() {
   } catch (err) {
     $("prov-error").textContent = `Could not reach ${baseUrl}: ${err.message}`;
     $("prov-error").hidden = false;
+  }
+}
+
+/* ---------- PORTABLE NON-APK SOURCE PLUGINS (BYOR SIGNED REPOS) ---------- */
+function activeProfileAllowsNsfw() {
+  const active = getActiveProfile();
+  return String(active?.nsfwPolicy || "BLOCK").toUpperCase() === "ALLOW";
+}
+
+function getInstalledPluginRecord(pluginId) {
+  const allowNsfw = activeProfileAllowsNsfw();
+  const list = loadProfileInstalledPlugins(getActiveProfile().profileId);
+  const found = list.find((p) => p?.manifest?.pluginId === pluginId) || null;
+  if (!found) return null;
+  if (found.manifest?.isNsfw && !allowNsfw) return null;
+  return found;
+}
+
+function renderPortablePluginsPanel() {
+  const repoListEl = $("plugin-repo-list");
+  const installedListEl = $("plugin-installed-list");
+  const selectEl = $("plugin-active-select");
+  const nsfwBadge = $("plugin-nsfw-badge");
+  if (!repoListEl || !installedListEl || !selectEl) return;
+
+  const profile = getActiveProfile();
+  const allowNsfw = activeProfileAllowsNsfw();
+  if (nsfwBadge) {
+    nsfwBadge.textContent = allowNsfw
+      ? `Profile '${profile.displayName}': NSFW Allowed (Vault)`
+      : `Profile '${profile.displayName}': SFW Only (NSFW plugins hidden)`;
+  }
+
+  const repos = loadProfilePluginRepos(profile.profileId);
+  const installed = loadProfileInstalledPlugins(profile.profileId).filter(
+    (p) => allowNsfw || !p?.manifest?.isNsfw,
+  );
+  const installedMap = new Map(installed.map((p) => [p.manifest.pluginId, p]));
+
+  repoListEl.innerHTML = "";
+  if (!repos.length) {
+    repoListEl.innerHTML = `<div class="muted" style="font-size:13px;">No third-party plugin repositories added to this profile yet.</div>`;
+  } else {
+    for (const savedRepo of repos) {
+      const visibleEntries = (savedRepo.plugins || []).filter(
+        (e) => allowNsfw || !e?.manifest?.isNsfw,
+      );
+      const wrap = document.createElement("div");
+      wrap.className = "panel stack";
+      wrap.style.padding = "12px 14px";
+      wrap.style.gap = "10px";
+
+      const keyShort = savedRepo.signingKeyHex
+        ? `${savedRepo.signingKeyHex.slice(0, 12)}…${savedRepo.signingKeyHex.slice(-8)}`
+        : "unpinned";
+      wrap.innerHTML = `
+        <div class="row-between">
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:14px;">${escapeHtml(savedRepo.name || savedRepo.repoId)}</div>
+            <div class="muted mono" style="font-size:11.5px; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(savedRepo.indexUrl)}</div>
+            <div class="row" style="margin-top:4px; gap:6px; flex-wrap:wrap;">
+              <span class="tag-badge sage">Ed25519 Verified</span>
+              <span class="tag-badge mono">Key: ${escapeHtml(keyShort)}</span>
+              <span class="tag-badge">${visibleEntries.length} plugin(s)</span>
+            </div>
+          </div>
+          <button class="btn btn-sm btn-ghost" data-remove-repo="1">Remove</button>
+        </div>
+        <div class="profile-list" data-repo-entries="1"></div>
+      `;
+
+      wrap.querySelector("[data-remove-repo]").addEventListener("click", () => {
+        const next = loadProfilePluginRepos(profile.profileId).filter(
+          (r) => r.indexUrl !== savedRepo.indexUrl,
+        );
+        saveProfilePluginRepos(profile.profileId, next);
+        renderPortablePluginsPanel();
+        showToast(`Removed repository "${savedRepo.name || savedRepo.repoId}"`);
+      });
+
+      const entriesEl = wrap.querySelector("[data-repo-entries]");
+      for (const entry of visibleEntries) {
+        const already = installedMap.get(entry.manifest.pluginId);
+        const upToDate =
+          already &&
+          already.sha256Hex?.toLowerCase() === String(entry.sha256Hex || "").toLowerCase();
+        const row = document.createElement("div");
+        row.className = "profile-item";
+        row.innerHTML = `
+          <div style="min-width:0;">
+            <div style="font-weight:600; font-size:13.5px;">${escapeHtml(entry.manifest.name)} <span class="muted mono" style="font-weight:400; font-size:11.5px;">v${escapeHtml(entry.manifest.version)}</span></div>
+            <div class="row" style="margin-top:4px; gap:6px; flex-wrap:wrap;">
+              <span class="tag-badge">${escapeHtml(String(entry.manifest.lang || "all").toUpperCase())}</span>
+              <span class="tag-badge">${entry.kind === "declarative_html" ? "HTML Selectors" : "JSON API"}</span>
+              ${entry.manifest.isNsfw ? `<span class="tag-badge" style="color:var(--accent);">NSFW</span>` : ""}
+              <span class="tag-badge mono">SHA-256: ${escapeHtml(String(entry.sha256Hex || "").slice(0, 10))}…</span>
+            </div>
+          </div>
+          <button class="btn btn-sm ${upToDate ? "" : "btn-primary"}" data-install-entry="1">${upToDate ? "Installed ✓" : already ? "Update" : "Install"}</button>
+        `;
+        row.querySelector("[data-install-entry]").addEventListener("click", () => {
+          installPluginFromRepoEntry(entry);
+        });
+        entriesEl.appendChild(row);
+      }
+      repoListEl.appendChild(wrap);
+    }
+  }
+
+  installedListEl.innerHTML = "";
+  const prevSelected = selectEl.value;
+  selectEl.innerHTML = "";
+  if (!installed.length) {
+    installedListEl.innerHTML = `<div class="muted" style="font-size:13px;">No sandboxed non-APK plugins installed in this profile yet. Add a signed repo above or import a <code>.msync-src.json</code> bundle.</div>`;
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No plugin installed yet";
+    selectEl.appendChild(opt);
+  } else {
+    for (const rec of installed) {
+      const m = rec.manifest;
+      const opt = document.createElement("option");
+      opt.value = m.pluginId;
+      opt.textContent = `${m.name} (${String(m.lang || "all").toUpperCase()} • ${rec.kind === "declarative_html" ? "HTML" : "JSON"})`;
+      selectEl.appendChild(opt);
+
+      const row = document.createElement("div");
+      row.className = "profile-item";
+      row.innerHTML = `
+        <div style="min-width:0;">
+          <div style="font-weight:600; font-size:13.5px;">${escapeHtml(m.name)} <span class="muted mono" style="font-weight:400; font-size:11.5px;">${escapeHtml(m.pluginId)} v${escapeHtml(m.version)}</span></div>
+          <div class="row" style="margin-top:4px; gap:6px; flex-wrap:wrap;">
+            <span class="tag-badge sage">${rec.kind === "declarative_html" ? "HTML Selectors" : "JSON API"}</span>
+            <span class="tag-badge mono">Hosts: ${escapeHtml((m.allowedHosts || []).join(", "))}</span>
+            <span class="tag-badge mono">SHA-256: ${escapeHtml(String(rec.sha256Hex || "").slice(0, 12))}…</span>
+            ${m.isNsfw ? `<span class="tag-badge" style="color:var(--accent);">NSFW</span>` : ""}
+          </div>
+        </div>
+        <button class="btn btn-sm btn-ghost" data-uninstall-plugin="1">Uninstall</button>
+      `;
+      row.querySelector("[data-uninstall-plugin]").addEventListener("click", () => {
+        const next = loadProfileInstalledPlugins(profile.profileId).filter(
+          (p) => p?.manifest?.pluginId !== m.pluginId,
+        );
+        saveProfileInstalledPlugins(profile.profileId, next);
+        renderPortablePluginsPanel();
+        showToast(`Uninstalled plugin "${m.name}"`);
+      });
+      installedListEl.appendChild(row);
+    }
+    if (prevSelected && installedMap.has(prevSelected)) {
+      selectEl.value = prevSelected;
+    }
+  }
+}
+
+async function addSignedPluginRepo() {
+  if (!state.bridge) return;
+  const indexUrl = $("plugin-repo-url").value.trim();
+  const pinnedKey = $("plugin-repo-key").value.trim() || null;
+  const errEl = $("plugin-error");
+  errEl.hidden = true;
+
+  if (!indexUrl) {
+    errEl.textContent = "Enter a third-party repository https://…/index.json URL.";
+    errEl.hidden = false;
+    return;
+  }
+
+  try {
+    const client = new SourcePluginClient({
+      bridge: state.bridge,
+      httpFetch: getRuntimeHttpFetch(),
+    });
+    const verified = await client.fetchAndVerifyRepo({
+      indexUrl,
+      expectedSigningKeyHex: pinnedKey,
+      allowNsfw: activeProfileAllowsNsfw(),
+    });
+    const profileId = getActiveProfile().profileId;
+    const repos = loadProfilePluginRepos(profileId).filter((r) => r.indexUrl !== verified.indexUrl);
+    repos.unshift({
+      indexUrl: verified.indexUrl,
+      repoId: verified.repo.repoId,
+      name: verified.repo.name,
+      website: verified.repo.website || null,
+      signingKeyHex: verified.repo.signingKeyHex,
+      updatedAtMs: verified.repo.updatedAtMs,
+      plugins: verified.repo.plugins,
+    });
+    saveProfilePluginRepos(profileId, repos);
+    $("plugin-repo-url").value = "";
+    $("plugin-repo-key").value = "";
+    renderPortablePluginsPanel();
+    showToast(
+      `Verified & pinned repo "${verified.repo.name}" (${verified.repo.plugins.length} plugin(s))`,
+    );
+  } catch (err) {
+    errEl.textContent = `Repo verification failed: ${err.message}`;
+    errEl.hidden = false;
+  }
+}
+
+async function refreshAllPluginRepos() {
+  if (!state.bridge) return;
+  const profileId = getActiveProfile().profileId;
+  const repos = loadProfilePluginRepos(profileId);
+  const errEl = $("plugin-error");
+  errEl.hidden = true;
+  if (!repos.length) {
+    showToast("No repositories to refresh.");
+    return;
+  }
+
+  const client = new SourcePluginClient({
+    bridge: state.bridge,
+    httpFetch: getRuntimeHttpFetch(),
+  });
+  const updated = [];
+  const errors = [];
+  for (const r of repos) {
+    try {
+      const verified = await client.fetchAndVerifyRepo({
+        indexUrl: r.indexUrl,
+        expectedSigningKeyHex: r.signingKeyHex,
+        allowNsfw: activeProfileAllowsNsfw(),
+      });
+      updated.push({
+        indexUrl: verified.indexUrl,
+        repoId: verified.repo.repoId,
+        name: verified.repo.name,
+        website: verified.repo.website || null,
+        signingKeyHex: verified.repo.signingKeyHex,
+        updatedAtMs: verified.repo.updatedAtMs,
+        plugins: verified.repo.plugins,
+      });
+    } catch (err) {
+      errors.push(`${r.name || r.indexUrl}: ${err.message}`);
+      updated.push(r);
+    }
+  }
+  saveProfilePluginRepos(profileId, updated);
+  renderPortablePluginsPanel();
+  if (errors.length) {
+    errEl.textContent = `Some repos failed pinned verification: ${errors.join("; ")}`;
+    errEl.hidden = false;
+  } else {
+    showToast(`Refreshed & verified ${updated.length} repository(s)`);
+  }
+}
+
+async function installPluginFromRepoEntry(entry) {
+  if (!state.bridge) return;
+  const errEl = $("plugin-error");
+  errEl.hidden = true;
+  try {
+    const client = new SourcePluginClient({
+      bridge: state.bridge,
+      httpFetch: getRuntimeHttpFetch(),
+    });
+    const verified = await client.fetchAndVerifyPluginBundle({
+      pluginUrl: entry.pluginUrl,
+      expectedSha256Hex: entry.sha256Hex,
+    });
+    if (verified.manifest.isNsfw && !activeProfileAllowsNsfw()) {
+      throw new Error(`NSFW plugin '${verified.manifest.name}' is blocked by active profile policy.`);
+    }
+    const profileId = getActiveProfile().profileId;
+    const list = loadProfileInstalledPlugins(profileId).filter(
+      (p) => p?.manifest?.pluginId !== verified.manifest.pluginId,
+    );
+    list.unshift({
+      manifest: verified.manifest,
+      sha256Hex: verified.sha256Hex,
+      kind: verified.kind,
+      bundle: verified.bundle,
+      installedAtMs: Date.now(),
+    });
+    saveProfileInstalledPlugins(profileId, list);
+    renderPortablePluginsPanel();
+    showToast(`Installed & SHA-256 verified "${verified.manifest.name}"`);
+  } catch (err) {
+    errEl.textContent = `Plugin install blocked: ${err.message}`;
+    errEl.hidden = false;
+  }
+}
+
+async function importLocalPluginBundleFile(file) {
+  if (!state.bridge || !file) return;
+  const errEl = $("plugin-error");
+  errEl.hidden = true;
+  try {
+    const text = await file.text();
+    const client = new SourcePluginClient({
+      bridge: state.bridge,
+      httpFetch: getRuntimeHttpFetch(),
+    });
+    const verified = client.verifyPluginBundleJson(text, null);
+    if (verified.manifest.isNsfw && !activeProfileAllowsNsfw()) {
+      throw new Error(`NSFW plugin '${verified.manifest.name}' is blocked by active profile policy.`);
+    }
+    const profileId = getActiveProfile().profileId;
+    const list = loadProfileInstalledPlugins(profileId).filter(
+      (p) => p?.manifest?.pluginId !== verified.manifest.pluginId,
+    );
+    list.unshift({
+      manifest: verified.manifest,
+      sha256Hex: verified.sha256Hex,
+      kind: verified.kind,
+      bundle: verified.bundle,
+      installedAtMs: Date.now(),
+    });
+    saveProfileInstalledPlugins(profileId, list);
+    renderPortablePluginsPanel();
+    showToast(`Imported sandboxed plugin "${verified.manifest.name}"`);
+  } catch (err) {
+    errEl.textContent = `Invalid .msync-src.json plugin bundle: ${err.message}`;
+    errEl.hidden = false;
+  }
+}
+
+function buildWorkFromPluginItem(pluginRec, item) {
+  const m = pluginRec.manifest;
+  const binding = {
+    provider: "msync_plugin",
+    pluginId: m.pluginId,
+    pluginName: m.name,
+    sourceId: 0,
+    mangaId: item.id || item.url,
+    url: item.url || item.id,
+  };
+  return {
+    workId: `msw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    canonicalTitle: item.title,
+    author: item.author || null,
+    coverUrl: item.thumbnailUrl || null,
+    canonicalTags: Array.from(new Set(item.canonicalTags || [])),
+    externalIds: {},
+    sourceBindings: [binding],
+  };
+}
+
+async function searchPortablePlugin() {
+  if (!state.bridge) return;
+  const pluginId = $("plugin-active-select").value;
+  const query = $("plugin-search-query").value.trim();
+  const errEl = $("plugin-error");
+  errEl.hidden = true;
+
+  if (!pluginId) {
+    errEl.textContent = "Install or import a portable plugin first.";
+    errEl.hidden = false;
+    return;
+  }
+  const pluginRec = getInstalledPluginRecord(pluginId);
+  if (!pluginRec) {
+    errEl.textContent = `Plugin '${pluginId}' is not available in the active profile.`;
+    errEl.hidden = false;
+    return;
+  }
+
+  try {
+    const client = new SourcePluginClient({
+      bridge: state.bridge,
+      httpFetch: getRuntimeHttpFetch(),
+    });
+    const res = await client.search({
+      bundle: pluginRec.bundle,
+      allowNsfw: activeProfileAllowsNsfw(),
+      query,
+      page: 1,
+    });
+    const grid = $("prov-results");
+    grid.innerHTML = "";
+    if (!res.items.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No results</h3><p>Plugin "${escapeHtml(pluginRec.manifest.name)}" returned 0 matching titles.</p></div>`;
+      return;
+    }
+
+    for (const item of res.items) {
+      const card = document.createElement("div");
+      card.className = "work-card";
+      card.style.cursor = "default";
+      const safeThumb = sanitizeSafeImageUrl(item.thumbnailUrl);
+      card.innerHTML = `
+        <div class="work-cover">
+          ${safeThumb ? `<img src="${escapeHtml(safeThumb)}" alt="${escapeHtml(item.title)}" loading="lazy" />` : `<div class="work-cover-fallback"><span class="work-cover-fallback-title">${escapeHtml(item.title)}</span></div>`}
+          <span class="work-badge">${escapeHtml(pluginRec.manifest.name)}</span>
+        </div>
+        <div class="work-title">${escapeHtml(item.title)}</div>
+        <div class="work-sub">${escapeHtml(item.author || (item.canonicalTags || []).slice(0, 3).join(" • ") || pluginRec.manifest.lang.toUpperCase())}</div>
+        <div class="row" style="margin-top:8px; gap:6px;">
+          <button class="btn btn-primary btn-sm" style="flex:1;" data-plugin-read="1">Chapters</button>
+          <button class="btn btn-sm" data-plugin-add="1">+ Add</button>
+        </div>
+      `;
+
+      card.querySelector("[data-plugin-add]").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const candidate = buildWorkFromPluginItem(pluginRec, item);
+        const result = upsertWorkWithCanonicalMatch(getLibrary(), candidate);
+        setLibrary(result.works);
+        renderLibrary();
+        if (result.action === "linked") {
+          showToast(`Auto-linked "${item.title}" to existing "${result.target.canonicalTitle}"`);
+        } else if (result.action === "suggested") {
+          showToast(`Added "${item.title}" — possible duplicate detected in Library`);
+        } else {
+          showToast(`Added "${item.title}" to ${getActiveProfile().displayName}`);
+        }
+      });
+
+      card.querySelector("[data-plugin-read]").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const work = buildWorkFromPluginItem(pluginRec, item);
+        openWorkDetail(work, { autoLoadChapters: true });
+      });
+
+      grid.appendChild(card);
+    }
+  } catch (err) {
+    errEl.textContent = `Plugin search failed: ${err.message}`;
+    errEl.hidden = false;
   }
 }
 
@@ -2688,6 +3164,22 @@ function bindEvents() {
   });
   $("btn-prov-search").addEventListener("click", searchProvider);
   $("btn-prov-list-sources").addEventListener("click", listSuwayomiSources);
+
+  // Portable Non-APK Source Plugins (BYOR) events
+  $("btn-plugin-add-repo")?.addEventListener("click", addSignedPluginRepo);
+  $("btn-plugin-refresh-repos")?.addEventListener("click", refreshAllPluginRepos);
+  $("btn-plugin-search")?.addEventListener("click", searchPortablePlugin);
+  $("plugin-search-query")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      searchPortablePlugin();
+    }
+  });
+  $("input-local-plugin-bundle")?.addEventListener("change", async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (file) await importLocalPluginBundleFile(file);
+  });
 
   // Profile & Stealth PIN events
   $("btn-open-pin-pad").addEventListener("click", openPinModal);

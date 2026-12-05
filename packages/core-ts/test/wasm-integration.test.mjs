@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as wasm from "../../../apps/web/wasm/msync_wasm.js";
 import { createWasmBridge, unwrapEnvelope } from "../../../apps/web/src/wasmBridge.mjs";
-import { ProfileSessionController, MsyncSyncClient } from "../src/index.mjs";
+import { ProfileSessionController, MsyncSyncClient, SourcePluginClient } from "../src/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const wasmPath = path.resolve(__dirname, "../../../apps/web/wasm/msync_wasm_bg.wasm");
@@ -640,6 +641,246 @@ test("Real Rust WASM WORK_MERGE and WORK_SPLIT Sync v1 events replicate determin
   assert.equal(afterSplit.state.manga["2|/m/2"].meta.workId, "msw_b");
   assert.equal(afterSplit.state.chapters["2|/m/2|/c/5"].lastPageRead, 22);
 });
+
+test("Real Rust WASM + SourcePluginClient: Ed25519 BYOR repo, SHA-256 bundle, HTML selectors, NSFW isolation & Cloudflare detection", async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  // Extract raw 32-byte Ed25519 public key from SPKI DER (last 32 bytes)
+  const spki = publicKey.export({ type: "spki", format: "der" });
+  const pubKeyHex = Buffer.from(spki.subarray(spki.length - 32)).toString("hex");
+
+  const sfwBundle = {
+    kind: "declarative_html",
+    manifest: {
+      pluginId: "community-html-id",
+      name: "Community HTML Reader",
+      lang: "id",
+      version: "1.2.0",
+      abiVersion: 1,
+      isNsfw: false,
+      allowedHosts: ["reader.example.org", "cdn.reader.example.org"],
+      maxRequestsPerMinute: 30,
+    },
+    baseUrl: "https://reader.example.org",
+    searchUrlTemplate: "https://reader.example.org/search?q={query}&page={page}",
+    chaptersUrlTemplate: "https://reader.example.org/series/{mangaId}",
+    pagesUrlTemplate: "https://reader.example.org/read/{chapterId}",
+    search: {
+      item: "article.card",
+      title: "h3.title",
+      url: "a.link",
+      author: ".author",
+      cover: "img.cover",
+      tags: ".genre",
+      nextPage: "a.next-page",
+    },
+    chapters: {
+      item: "li.ch-row",
+      name: "a.ch-link",
+      url: "a.ch-link",
+      scanlator: ".group",
+    },
+    pages: {
+      image: "#reader img.page",
+    },
+    headers: {
+      Referer: "https://reader.example.org/",
+    },
+  };
+  const sfwBundleJson = JSON.stringify(sfwBundle);
+  const sfwSha256 = crypto.createHash("sha256").update(sfwBundleJson).digest("hex");
+
+  const nsfwBundle = {
+    ...sfwBundle,
+    manifest: {
+      ...sfwBundle.manifest,
+      pluginId: "community-nsfw-id",
+      name: "Community Mature",
+      isNsfw: true,
+    },
+  };
+  const nsfwBundleJson = JSON.stringify(nsfwBundle);
+  const nsfwSha256 = crypto.createHash("sha256").update(nsfwBundleJson).digest("hex");
+
+  const repoIndex = {
+    schemaVersion: 1,
+    repoId: "keiyoushi-style-portable",
+    name: "Portable Community Repo",
+    website: "https://repo.example.org",
+    signingKeyHex: pubKeyHex,
+    updatedAtMs: 1733300000000,
+    plugins: [
+      {
+        manifest: sfwBundle.manifest,
+        kind: "declarative_html",
+        pluginUrl: "https://repo.example.org/plugins/community-html-id.msync-src.json",
+        sha256Hex: sfwSha256,
+      },
+      {
+        manifest: nsfwBundle.manifest,
+        kind: "declarative_html",
+        pluginUrl: "https://repo.example.org/plugins/community-nsfw-id.msync-src.json",
+        sha256Hex: nsfwSha256,
+      },
+    ],
+  };
+  const payloadJson = JSON.stringify(repoIndex);
+  const signatureHex = crypto.sign(null, Buffer.from(payloadJson, "utf8"), privateKey).toString("hex");
+  const signedIndex = { payloadJson, signatureHex };
+
+  const routes = new Map([
+    ["https://repo.example.org/index.json", { status: 200, body: JSON.stringify(signedIndex) }],
+    ["https://repo.example.org/plugins/community-html-id.msync-src.json", { status: 200, body: sfwBundleJson }],
+    [
+      "https://reader.example.org/search?q=solo%20leveling&page=1",
+      {
+        status: 200,
+        body: `<html><body>
+          <article class="card">
+            <a class="link" href="/series/solo-leveling"><h3 class="title">Solo Leveling</h3></a>
+            <span class="author">Chugong</span>
+            <img class="cover" data-src="https://cdn.reader.example.org/covers/solo.webp" />
+            <span class="genre">Aksi</span>
+            <span class="genre">Fantasi</span>
+          </article>
+          <a class="next-page" href="/search?q=solo&page=2">Next</a>
+        </body></html>`,
+      },
+    ],
+    [
+      "https://reader.example.org/series/solo-leveling",
+      {
+        status: 200,
+        body: `<ul>
+          <li class="ch-row"><a class="ch-link" href="/read/solo-12-5">Bab 12.5 — Extra</a><span class="group">IDScan</span></li>
+        </ul>`,
+      },
+    ],
+    [
+      "https://reader.example.org/read/solo-12-5",
+      {
+        status: 200,
+        body: `<div id="reader">
+          <img class="page" data-lazy-src="https://cdn.reader.example.org/p1.webp" />
+          <img class="page" src="/img/p2.webp" />
+        </div>`,
+      },
+    ],
+    [
+      "https://reader.example.org/search?q=cloudflare&page=1",
+      {
+        status: 403,
+        body: "<html><title>Just a moment...</title><div class='cf-challenge'>Verify</div></html>",
+      },
+    ],
+  ]);
+
+  const mockFetch = async (url) => {
+    const hit = routes.get(url);
+    if (!hit) return { ok: false, status: 404, text: async () => "not found" };
+    return { ok: hit.status >= 200 && hit.status < 300, status: hit.status, text: async () => hit.body };
+  };
+
+  const client = new SourcePluginClient({ bridge, httpFetch: mockFetch });
+
+  // 1. Standard SFW profile verifies Ed25519 signature and hides NSFW plugin
+  const sfwRepo = await client.fetchAndVerifyRepo({
+    indexUrl: "https://repo.example.org/index.json",
+    expectedSigningKeyHex: pubKeyHex,
+    allowNsfw: false,
+  });
+  assert.equal(sfwRepo.repo.repoId, "keiyoushi-style-portable");
+  assert.equal(sfwRepo.repo.plugins.length, 1);
+  assert.equal(sfwRepo.repo.plugins[0].manifest.pluginId, "community-html-id");
+
+  // 2. Vault NSFW profile sees both plugins
+  const vaultRepo = await client.fetchAndVerifyRepo({
+    indexUrl: "https://repo.example.org/index.json",
+    expectedSigningKeyHex: pubKeyHex,
+    allowNsfw: true,
+  });
+  assert.equal(vaultRepo.repo.plugins.length, 2);
+
+  // 3. Wrong pinned Ed25519 key is rejected
+  await assert.rejects(
+    client.fetchAndVerifyRepo({
+      indexUrl: "https://repo.example.org/index.json",
+      expectedSigningKeyHex: "0".repeat(64),
+      allowNsfw: false,
+    }),
+    /pinned trust key/i,
+  );
+
+  // 4. Fetch & SHA-256 verify plugin bundle (+ reject tampered hash)
+  const verifiedBundle = await client.fetchAndVerifyPluginBundle({
+    pluginUrl: sfwRepo.repo.plugins[0].pluginUrl,
+    expectedSha256Hex: sfwRepo.repo.plugins[0].sha256Hex,
+  });
+  assert.equal(verifiedBundle.kind, "declarative_html");
+  assert.equal(verifiedBundle.sha256Hex, sfwSha256);
+
+  await assert.rejects(
+    client.fetchAndVerifyPluginBundle({
+      pluginUrl: sfwRepo.repo.plugins[0].pluginUrl,
+      expectedSha256Hex: "f".repeat(64),
+    }),
+    /SHA-256 mismatch/i,
+  );
+
+  // 5. Full Declarative HTML Search -> Chapters -> Pages inside Rust WASM
+  const search = await client.search({
+    bundle: verifiedBundle.bundle,
+    allowNsfw: false,
+    query: "solo leveling",
+    page: 1,
+  });
+  assert.equal(search.hasNextPage, true);
+  assert.equal(search.items.length, 1);
+  assert.equal(search.items[0].title, "Solo Leveling");
+  assert.deepEqual(search.items[0].canonicalTags, ["action", "fantasy"]);
+  assert.equal(search.items[0].thumbnailUrl, "https://cdn.reader.example.org/covers/solo.webp");
+
+  const chapters = await client.chapters({
+    bundle: verifiedBundle.bundle,
+    allowNsfw: false,
+    mangaId: search.items[0].id,
+  });
+  assert.equal(chapters.length, 1);
+  assert.equal(chapters[0].chapterNumber, 12.5);
+  assert.equal(chapters[0].scanlator, "IDScan");
+
+  const pages = await client.pages({
+    bundle: verifiedBundle.bundle,
+    allowNsfw: false,
+    chapterId: chapters[0].id,
+  });
+  assert.deepEqual(pages.pageUrls, [
+    "https://cdn.reader.example.org/p1.webp",
+    "https://reader.example.org/img/p2.webp",
+  ]);
+
+  // 6. Cloudflare challenge surfaces ChallengeRequired without bypassing
+  await assert.rejects(
+    client.search({
+      bundle: verifiedBundle.bundle,
+      allowNsfw: false,
+      query: "cloudflare",
+      page: 1,
+    }),
+    /WebView verification required/i,
+  );
+
+  // 7. Standard profile blocks NSFW plugin execution inside Rust WASM
+  await assert.rejects(
+    client.search({
+      bundle: nsfwBundle,
+      allowNsfw: false,
+      query: "test",
+      page: 1,
+    }),
+    /NSFW source .* is blocked/i,
+  );
+});
+
 
 
 
