@@ -6,3 +6,4 @@ oh_modules/
 *.hap
 *.app
 .DS_Store
+apps/android/app/src/main/jniLibs/

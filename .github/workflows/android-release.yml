@@ -49,6 +49,9 @@ jobs:
             echo "::error::MSYNC_KEYSTORE_BASE64 secret is required for tagged android-v* releases."
             exit 1
           fi
+      - name: Fetch SHA-256-verified Rust msync-core v0.3.0 Android UniFFI libs
+        shell: bash
+        run: bash scripts/fetch-rust-core.sh
       - name: Run JVM unit tests & assemble Release APK + AAB
         env:
           MSYNC_KEYSTORE_PASSWORD: ${{ secrets.MSYNC_KEYSTORE_PASSWORD }}
@@ -86,7 +89,7 @@ jobs:
           mkdir -p dist
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != android-v* ]]; then
-            TAG="android-v0.2.0"
+            TAG="android-v0.3.0"
           fi
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
           AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
@@ -114,13 +117,12 @@ jobs:
         run: |
           TAG="${{ steps.pkg.outputs.tag }}"
           CERT_SHA256="${{ steps.sig.outputs.cert_sha256 }}"
-          NOTES="Production-signed clean native Android client (**id.glcode.msync**, ~1.9 MB R8 APK + AppGallery/Play AAB):
+          NOTES="Production-signed clean native Android client (**id.glcode.msync**) powered by **Rust \`msync-core v0.3.0\` UniFFI + Tier-3 \`wasmi\` WASM Plugin Sandbox**:
+          - Embedded Rust \`libmsync_uniffi.so\` (arm64-v8a + armeabi-v7a) executing Tier-3 non-APK \`.wasm\` plugins inside a zero-JIT, zero-import, fuel- & memory-capped \`wasmi\` sandbox
           - Signed with GLC Works production release keystore (v2+v3 APK signature; cert SHA-256: \`${CERT_SHA256}\`)
           - Zero \`eu.kanade.tachiyomi.*\` code, zero \`PathClassLoader\`, zero \`Shizuku\`, zero Google Play Services
           - Only 2 permissions: \`INTERNET\` and \`ACCESS_NETWORK_STATE\`
-          - 2-way Sync v1 (Push + Pull & Merge) over **WebDAV** & **S3 / Cloudflare R2 (SigV4)** with 120k PBKDF2 **MSE2** AES-256-GCM E2E encryption interoperable with Mihon Sync & MSync Web
-          - 2-way **\`.tachibk\`** backup import & export (zero external protobuf deps) + offline chapter **Save \`.cbz\`** via SAF
-          - Reader auto-resume, Paged tap zones, pinch/double-tap zoom, Portable Non-APK BYOR plugins (Ed25519 + SHA-256), and bilingual Privacy Policy (\`https://glc-works.github.io/msync/privacy.html\`)"
+          - 2-way Sync v1 (WebDAV & S3/R2 SigV4 + MSE2 120k), 2-way \`.tachibk\` backup import/export, offline Save \`.cbz\`, and Reader auto-resume + tap-zones + pinch-zoom"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else

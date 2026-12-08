@@ -138,6 +138,7 @@ export class SourcePluginClient {
     const res = await this.httpFetch(reqSpec.url, {
       method: reqSpec.method || "GET",
       headers: reqSpec.headers || {},
+      ...(reqSpec.body != null ? { body: reqSpec.body } : {}),
     });
     const body = await res.text();
 

@@ -1108,9 +1108,14 @@ private fun SourcesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val kindLabel = when (entry.kind) {
+                                    SourcePluginKind.WASM_SANDBOX -> "WASM (Tier 3)"
+                                    SourcePluginKind.DECLARATIVE_HTML -> "HTML"
+                                    SourcePluginKind.DECLARATIVE_JSON -> "JSON"
+                                }
                                 Text("${entry.manifest.name} (${entry.manifest.lang.uppercase()})", style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "v${entry.manifest.version} · ${if (entry.kind == SourcePluginKind.DECLARATIVE_HTML) "HTML" else "JSON"}",
+                                    "v${entry.manifest.version} · $kindLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1631,6 +1636,11 @@ private fun VaultAndSyncScreen(
                         "${BuildConfig.APPLICATION_ID} · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Engine: ${id.glcode.msync.core.RustCoreBridge.engineLabel()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
                         stringResource(R.string.about_body),

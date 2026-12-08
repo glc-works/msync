@@ -30,6 +30,9 @@ enum class SourcePluginKind {
 
     @SerialName("declarative_html")
     DECLARATIVE_HTML,
+
+    @SerialName("wasm_sandbox")
+    WASM_SANDBOX,
 }
 
 @Immutable
@@ -129,6 +132,16 @@ sealed interface PluginBundle {
         val chapters: HtmlChapterSelectors,
         val pages: HtmlPageSelectors,
         val headers: Map<String, String> = emptyMap(),
+    ) : PluginBundle
+
+    @Immutable
+    @Serializable
+    @SerialName("wasm_sandbox")
+    data class WasmSandbox(
+        override val manifest: SourcePluginManifest,
+        val wasmBase64: String,
+        val maxFuel: Long = 5_000_000L,
+        val maxMemoryPages: Int = 64,
     ) : PluginBundle
 }
 

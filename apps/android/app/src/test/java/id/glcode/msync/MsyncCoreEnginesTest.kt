@@ -352,6 +352,59 @@ class MsyncCoreEnginesTest {
         loaded.pages.map { it.name } shouldContainExactly listOf("0001.jpg", "0002.webp")
     }
 
+    @Test
+    fun `RustCoreBridge executes Tier-3 wasmi WASM GraphQL POST plugin through real UniFFI when host lib is loaded`() {
+        val wasmBundleJson = """
+            {
+              "kind": "wasm_sandbox",
+              "manifest": {
+                "pluginId": "example-wasm-graphql",
+                "name": "Example WASM GraphQL",
+                "lang": "en",
+                "version": "1.0.0",
+                "abiVersion": 1,
+                "isNsfw": false,
+                "allowedHosts": ["api.example.org", "cdn.example.org"],
+                "maxRequestsPerMinute": 30
+              },
+              "wasmBase64": "AGFzbQEAAAABDAJgAX8Bf2ACf38BfgMEAwABAQUDAQABB0UEBm1lbW9yeQIAC21zeW5jX2FsbG9jAAATbXN5bmNfYnVpbGRfcmVxdWVzdAABFG1zeW5jX3BhcnNlX3Jlc3BvbnNlAAIKHgMGAEGAgAELCgBCmYGAgICAAQsKAEKLgoCAgIAECwuzAwIAQYAIC5kBeyJtZXRob2QiOiJQT1NUIiwidXJsIjoiaHR0cHM6Ly9hcGkuZXhhbXBsZS5vcmcvZ3JhcGhxbCIsImhlYWRlcnMiOnsiY29udGVudC10eXBlIjoiYXBwbGljYXRpb24vanNvbiJ9LCJib2R5Ijoie1wicXVlcnlcIjpcInsgY2F0YWxvZyB7IGlkIHRpdGxlIH0gfVwifSJ9AEGAIAuLAnsia2luZCI6InNlYXJjaCIsInBhZ2UiOnsiaGFzTmV4dFBhZ2UiOmZhbHNlLCJpdGVtcyI6W3siaWQiOiJkZW1vLTEiLCJ1cmwiOiJodHRwczovL2FwaS5leGFtcGxlLm9yZy9zZXJpZXMvZGVtby0xIiwidGl0bGUiOiJFeGFtcGxlIFdBU00gU2VyaWVzIiwiYXV0aG9yIjoiVGVtcGxhdGUgQXV0aG9yIiwidGh1bWJuYWlsVXJsIjoiaHR0cHM6Ly9jZG4uZXhhbXBsZS5vcmcvY292ZXIud2VicCIsImNhbm9uaWNhbFRhZ3MiOlsiRmFudGFzeSIsIkFkdmVudHVyZSJdfV19fQ==",
+              "maxFuel": 5000000,
+              "maxMemoryPages": 64
+            }
+        """.trimIndent()
+
+        if (!id.glcode.msync.core.RustCoreBridge.isAvailable) {
+            // Without host libmsync_uniffi.so on jna.library.path (e.g. plain CI JVM), cleanly reports native lib requirement
+            shouldThrow<PluginException.InvalidManifest> {
+                PluginEngine.verifyPluginBundleJson(wasmBundleJson, null)
+            }
+            return
+        }
+
+        val verified = PluginEngine.verifyPluginBundleJson(wasmBundleJson, null)
+        verified.kind shouldBe SourcePluginKind.WASM_SANDBOX
+        val spec = PluginEngine.buildSearchSpec(verified.bundle, "demo", 1, allowNsfw = false)
+        spec.method shouldBe "POST"
+        spec.url shouldBe "https://api.example.org/graphql"
+        spec.body!!.contains("catalog").shouldBeTrue()
+
+        val action = kotlinx.serialization.json.buildJsonObject {
+            put("action", kotlinx.serialization.json.JsonPrimitive("search"))
+            put("query", kotlinx.serialization.json.JsonPrimitive("demo"))
+            put("page", kotlinx.serialization.json.JsonPrimitive(1))
+        }
+        val page = id.glcode.msync.core.RustCoreBridge.parseSearchResponse(
+            bundle = verified.bundle,
+            action = action,
+            requestUrl = spec.url,
+            status = 200,
+            body = "{}",
+        )
+        page.items shouldHaveSize 1
+        page.items.first().title shouldBe "Example WASM Series"
+        page.items.first().canonicalTags shouldContainExactly listOf("fantasy", "adventure")
+    }
+
     private fun sampleHtmlBundle(id: String, isNsfw: Boolean): PluginBundle.DeclarativeHtml =
         PluginBundle.DeclarativeHtml(
             manifest = SourcePluginManifest(

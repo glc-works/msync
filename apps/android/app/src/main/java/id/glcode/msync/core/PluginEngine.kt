@@ -1,8 +1,12 @@
 package id.glcode.msync.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.Inet4Address
@@ -35,6 +39,8 @@ data class VerifiedBundle(
 data class HttpSpec(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
+    val method: String = "GET",
+    val body: String? = null,
 )
 
 object PluginEngine {
@@ -199,10 +205,15 @@ object PluginEngine {
         } catch (e: Exception) {
             throw PluginException.InvalidManifest("Malformed plugin bundle JSON: ${e.message}")
         }
-        validateBundle(bundle)
+        if (bundle is PluginBundle.WasmSandbox) {
+            RustCoreBridge.validateWasmBundle(bundleJson, expectedSha256Hex)
+        } else {
+            validateBundle(bundle)
+        }
         val kind = when (bundle) {
             is PluginBundle.DeclarativeJson -> SourcePluginKind.DECLARATIVE_JSON
             is PluginBundle.DeclarativeHtml -> SourcePluginKind.DECLARATIVE_HTML
+            is PluginBundle.WasmSandbox -> SourcePluginKind.WASM_SANDBOX
         }
         return VerifiedBundle(
             manifest = bundle.manifest,
@@ -217,6 +228,11 @@ object PluginEngine {
         if (m.abiVersion != PLUGIN_ABI_VERSION) throw PluginException.UnsupportedAbi(m.abiVersion)
         if (m.pluginId.isBlank() || m.name.isBlank() || m.allowedHosts.isEmpty()) {
             throw PluginException.InvalidManifest("pluginId, name, and allowedHosts must be non-empty")
+        }
+        if (bundle is PluginBundle.WasmSandbox) {
+            val encoded = json.encodeToString(PluginBundle.serializer(), bundle)
+            RustCoreBridge.validateWasmBundle(encoded, null)
+            return
         }
         if (bundle is PluginBundle.DeclarativeHtml) {
             validateSandboxedUrl(bundle.baseUrl, m.allowedHosts)
@@ -235,7 +251,7 @@ object PluginEngine {
         buildPagesSpec(bundle, "test")
     }
 
-    fun buildSearchSpec(bundle: PluginBundle, query: String, page: Int): HttpSpec {
+    fun buildSearchSpec(bundle: PluginBundle, query: String, page: Int, allowNsfw: Boolean = true): HttpSpec {
         val p = page.coerceAtLeast(1)
         return when (bundle) {
             is PluginBundle.DeclarativeJson -> {
@@ -252,10 +268,18 @@ object PluginEngine {
                 validateSandboxedUrl(url, bundle.manifest.allowedHosts)
                 HttpSpec(url, mapOf("Accept" to "text/html,application/xhtml+xml") + bundle.headers)
             }
+            is PluginBundle.WasmSandbox -> {
+                val action = buildJsonObject {
+                    put("action", "search")
+                    put("query", query)
+                    put("page", p)
+                }
+                RustCoreBridge.buildRequest(bundle, allowNsfw, action)
+            }
         }
     }
 
-    fun buildChaptersSpec(bundle: PluginBundle, mangaIdOrUrl: String): HttpSpec {
+    fun buildChaptersSpec(bundle: PluginBundle, mangaIdOrUrl: String, allowNsfw: Boolean = true): HttpSpec {
         return when (bundle) {
             is PluginBundle.DeclarativeJson -> {
                 val url = bundle.chaptersUrlTemplate.replace("{mangaId}", urlEncode(mangaIdOrUrl))
@@ -272,10 +296,17 @@ object PluginEngine {
                 validateSandboxedUrl(url, bundle.manifest.allowedHosts)
                 HttpSpec(url, mapOf("Accept" to "text/html,application/xhtml+xml") + bundle.headers)
             }
+            is PluginBundle.WasmSandbox -> {
+                val action = buildJsonObject {
+                    put("action", "chapters")
+                    put("mangaId", mangaIdOrUrl)
+                }
+                RustCoreBridge.buildRequest(bundle, allowNsfw, action)
+            }
         }
     }
 
-    fun buildPagesSpec(bundle: PluginBundle, chapterIdOrUrl: String): HttpSpec {
+    fun buildPagesSpec(bundle: PluginBundle, chapterIdOrUrl: String, allowNsfw: Boolean = true): HttpSpec {
         return when (bundle) {
             is PluginBundle.DeclarativeJson -> {
                 val url = bundle.pagesUrlTemplate.replace("{chapterId}", urlEncode(chapterIdOrUrl))
@@ -292,6 +323,13 @@ object PluginEngine {
                 validateSandboxedUrl(url, bundle.manifest.allowedHosts)
                 HttpSpec(url, mapOf("Accept" to "text/html,application/xhtml+xml") + bundle.headers)
             }
+            is PluginBundle.WasmSandbox -> {
+                val action = buildJsonObject {
+                    put("action", "pages")
+                    put("chapterId", chapterIdOrUrl)
+                }
+                RustCoreBridge.buildRequest(bundle, allowNsfw, action)
+            }
         }
     }
 
@@ -303,7 +341,7 @@ object PluginEngine {
     ): SavedRepo {
         val cleanUrl = indexUrl.trim()
         val host = extractHttpsHost(cleanUrl)
-        val body = executeGet(client, HttpSpec(cleanUrl, mapOf("Accept" to "application/json")))
+        val body = executeHttp(client, HttpSpec(cleanUrl, mapOf("Accept" to "application/json")))
         val signed = json.decodeFromString<SignedPluginRepoIndex>(body)
         val verified = verifySignedRepoIndex(signed, expectedSigningKeyHex, listOf(host), allowNsfw)
         return SavedRepo(
@@ -323,7 +361,7 @@ object PluginEngine {
         client: OkHttpClient = defaultHttpClient,
     ): InstalledPlugin {
         extractHttpsHost(entry.pluginUrl)
-        val raw = executeGet(client, HttpSpec(entry.pluginUrl, mapOf("Accept" to "application/json")))
+        val raw = executeHttp(client, HttpSpec(entry.pluginUrl, mapOf("Accept" to "application/json")))
         val verified = verifyPluginBundleJson(raw, entry.sha256Hex)
         if (verified.manifest.isNsfw && !allowNsfw) {
             throw PluginException.NsfwBlocked(verified.manifest.pluginId)
@@ -345,8 +383,16 @@ object PluginEngine {
         client: OkHttpClient = defaultHttpClient,
     ): SearchPage {
         if (bundle.manifest.isNsfw && !allowNsfw) throw PluginException.NsfwBlocked(bundle.manifest.pluginId)
-        val spec = buildSearchSpec(bundle, query, page)
-        val body = executeGet(client, spec)
+        val spec = buildSearchSpec(bundle, query, page, allowNsfw)
+        val body = executeHttp(client, spec)
+        if (bundle is PluginBundle.WasmSandbox) {
+            val action = buildJsonObject {
+                put("action", "search")
+                put("query", query)
+                put("page", page.coerceAtLeast(1))
+            }
+            return RustCoreBridge.parseSearchResponse(bundle, action, spec.url, 200, body)
+        }
         return parseSearch(bundle, body)
     }
 
@@ -357,8 +403,15 @@ object PluginEngine {
         client: OkHttpClient = defaultHttpClient,
     ): List<ChapterItem> {
         if (bundle.manifest.isNsfw && !allowNsfw) throw PluginException.NsfwBlocked(bundle.manifest.pluginId)
-        val spec = buildChaptersSpec(bundle, mangaIdOrUrl)
-        val body = executeGet(client, spec)
+        val spec = buildChaptersSpec(bundle, mangaIdOrUrl, allowNsfw)
+        val body = executeHttp(client, spec)
+        if (bundle is PluginBundle.WasmSandbox) {
+            val action = buildJsonObject {
+                put("action", "chapters")
+                put("mangaId", mangaIdOrUrl)
+            }
+            return RustCoreBridge.parseChaptersResponse(bundle, action, spec.url, 200, body)
+        }
         return parseChapters(bundle, body)
     }
 
@@ -369,8 +422,15 @@ object PluginEngine {
         client: OkHttpClient = defaultHttpClient,
     ): PageList {
         if (bundle.manifest.isNsfw && !allowNsfw) throw PluginException.NsfwBlocked(bundle.manifest.pluginId)
-        val spec = buildPagesSpec(bundle, chapterIdOrUrl)
-        val body = executeGet(client, spec)
+        val spec = buildPagesSpec(bundle, chapterIdOrUrl, allowNsfw)
+        val body = executeHttp(client, spec)
+        if (bundle is PluginBundle.WasmSandbox) {
+            val action = buildJsonObject {
+                put("action", "pages")
+                put("chapterId", chapterIdOrUrl)
+            }
+            return RustCoreBridge.parsePagesResponse(bundle, action, spec.url, 200, body)
+        }
         return parsePages(bundle, chapterIdOrUrl, body)
     }
 
@@ -401,6 +461,7 @@ object PluginEngine {
             }
             SearchPage(hasNextPage = hasNext, items = items)
         }
+        is PluginBundle.WasmSandbox -> error("Use RustCoreBridge.parseSearchResponse for WasmSandbox bundles")
     }
 
     fun parseChapters(bundle: PluginBundle, body: String): List<ChapterItem> = when (bundle) {
@@ -420,6 +481,7 @@ object PluginEngine {
                 }
             }
         }
+        is PluginBundle.WasmSandbox -> error("Use RustCoreBridge.parseChaptersResponse for WasmSandbox bundles")
     }
 
     fun parsePages(bundle: PluginBundle, chapterId: String, body: String): PageList = when (bundle) {
@@ -440,12 +502,21 @@ object PluginEngine {
             }
             PageList(chapterId = chapterId, pageUrls = urls)
         }
+        is PluginBundle.WasmSandbox -> error("Use RustCoreBridge.parsePagesResponse for WasmSandbox bundles")
     }
 
-    private fun executeGet(client: OkHttpClient, spec: HttpSpec): String {
-        val req = Request.Builder().url(spec.url).apply {
+    private fun executeHttp(client: OkHttpClient, spec: HttpSpec): String {
+        val builder = Request.Builder().url(spec.url).apply {
             spec.headers.forEach { (k, v) -> header(k, v) }
-        }.get().build()
+        }
+        val req = if (spec.method.equals("POST", ignoreCase = true)) {
+            val ct = spec.headers.entries
+                .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                ?.value ?: "application/json; charset=utf-8"
+            builder.post((spec.body ?: "").toRequestBody(ct.toMediaType())).build()
+        } else {
+            builder.get().build()
+        }
         client.newCall(req).execute().use { resp ->
             val body = resp.body.string()
             detectChallengeResponse(spec.url, resp.code, body)

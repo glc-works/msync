@@ -881,6 +881,52 @@ test("Real Rust WASM + SourcePluginClient: Ed25519 BYOR repo, SHA-256 bundle, HT
   );
 });
 
+test("Real Rust WASM + SourcePluginClient: Tier-3 wasmi sandboxed WASM GraphQL POST plugin executes inside browser WASM", async () => {
+  const tier3Bundle = {
+    kind: "wasm_sandbox",
+    manifest: {
+      pluginId: "example-wasm-graphql",
+      name: "Example WASM GraphQL (Template)",
+      lang: "en",
+      version: "1.0.0",
+      abiVersion: 1,
+      isNsfw: false,
+      allowedHosts: ["api.example.org", "cdn.example.org"],
+      maxRequestsPerMinute: 30,
+    },
+    wasmBase64:
+      "AGFzbQEAAAABDAJgAX8Bf2ACf38BfgMEAwABAQUDAQABB0UEBm1lbW9yeQIAC21zeW5jX2FsbG9jAAATbXN5bmNfYnVpbGRfcmVxdWVzdAABFG1zeW5jX3BhcnNlX3Jlc3BvbnNlAAIKHgMGAEGAgAELCgBCmYGAgICAAQsKAEKLgoCAgIAECwuzAwIAQYAIC5kBeyJtZXRob2QiOiJQT1NUIiwidXJsIjoiaHR0cHM6Ly9hcGkuZXhhbXBsZS5vcmcvZ3JhcGhxbCIsImhlYWRlcnMiOnsiY29udGVudC10eXBlIjoiYXBwbGljYXRpb24vanNvbiJ9LCJib2R5Ijoie1wicXVlcnlcIjpcInsgY2F0YWxvZyB7IGlkIHRpdGxlIH0gfVwifSJ9AEGAIAuLAnsia2luZCI6InNlYXJjaCIsInBhZ2UiOnsiaGFzTmV4dFBhZ2UiOmZhbHNlLCJpdGVtcyI6W3siaWQiOiJkZW1vLTEiLCJ1cmwiOiJodHRwczovL2FwaS5leGFtcGxlLm9yZy9zZXJpZXMvZGVtby0xIiwidGl0bGUiOiJFeGFtcGxlIFdBU00gU2VyaWVzIiwiYXV0aG9yIjoiVGVtcGxhdGUgQXV0aG9yIiwidGh1bWJuYWlsVXJsIjoiaHR0cHM6Ly9jZG4uZXhhbXBsZS5vcmcvY292ZXIud2VicCIsImNhbm9uaWNhbFRhZ3MiOlsiRmFudGFzeSIsIkFkdmVudHVyZSJdfV19fQ==",
+    maxFuel: 5000000,
+    maxMemoryPages: 64,
+  };
+
+  let capturedMethod = null;
+  let capturedBody = null;
+  const mockFetch = async (url, init = {}) => {
+    capturedMethod = init.method;
+    capturedBody = init.body;
+    assert.equal(url, "https://api.example.org/graphql");
+    return { ok: true, status: 200, text: async () => "{}" };
+  };
+
+  const client = new SourcePluginClient({ bridge, httpFetch: mockFetch });
+  const verified = client.verifyPluginBundleJson(JSON.stringify(tier3Bundle));
+  assert.equal(verified.kind, "wasm_sandbox");
+
+  const page = await client.search({
+    bundle: verified.bundle,
+    allowNsfw: false,
+    query: "demo",
+    page: 1,
+  });
+  assert.equal(capturedMethod, "POST");
+  assert.match(capturedBody, /catalog/);
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0].title, "Example WASM Series");
+  assert.deepEqual(page.items[0].canonicalTags, ["fantasy", "adventure"]);
+});
+
+
 
 
 
