@@ -28,9 +28,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run core-ts tests & assemble desktop frontend dist
+      - name: Run core-ts tests, web syntax check & assemble desktop frontend dist
         run: |
           npm test
+          npm run check:web
           npm run build:desktop-dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -44,9 +45,80 @@ jobs:
       - name: Build MSync Desktop binary
         working-directory: apps/desktop/src-tauri
         run: cargo build --release
+      - name: Package Desktop archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          LABEL="$( [ "$REF_TYPE" = "tag" ] && echo "$REF_NAME" || echo "desktop-dev-${GITHUB_SHA::7}" )"
+          mkdir -p release-assets
+          chmod +x apps/desktop/src-tauri/target/release/msync-desktop
+          tar -czf "release-assets/msync-${LABEL}-${PLATFORM}.tar.gz" \
+            -C apps/desktop/src-tauri/target/release msync-desktop
+          ls -lh release-assets/
+      - name: Package Desktop archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $label = if ($env:REF_TYPE -eq "tag") { $env:REF_NAME } else { "desktop-dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive -Path "apps/desktop/src-tauri/target/release/msync-desktop.exe" `
+            -DestinationPath "release-assets/msync-${label}-${env:PLATFORM}.zip" -Force
+          Get-ChildItem release-assets
       - uses: actions/upload-artifact@v4
         with:
           name: msync-desktop-${{ matrix.platform }}
-          path: |
-            apps/desktop/src-tauri/target/release/msync-desktop
-            apps/desktop/src-tauri/target/release/msync-desktop.exe
+          path: release-assets/*
+
+  publish-release:
+    needs: [build-desktop]
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: msync-desktop-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA256SUMS and publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" >/dev/null 2>&1 || true
+            TAG_NOTES="$(git tag -l --format='%(contents)' "$TAG" || true)"
+            LINE_COUNT="$(printf '%s\n' "$TAG_NOTES" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
+            if [ "$LINE_COUNT" -gt 1 ]; then
+              gh release create "$TAG" dist/* \
+                --target "${{ github.sha }}" \
+                --title "MSync Desktop ${TAG}" \
+                --notes "$TAG_NOTES"
+            else
+              gh release create "$TAG" dist/* \
+                --target "${{ github.sha }}" \
+                --title "MSync Desktop ${TAG}" \
+                --generate-notes
+            fi
+          fi
