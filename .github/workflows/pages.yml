@@ -31,6 +31,8 @@ jobs:
           cp -r packages/core-ts/src _site/packages/core-ts/src
           cp apps/web/privacy.html _site/privacy.html
           cp apps/web/icon.svg _site/icon.svg
+          cp apps/web/robots.txt _site/robots.txt
+          cp apps/web/sitemap.xml _site/sitemap.xml
           cat > _site/index.html <<'EOF'
           <!DOCTYPE html>
           <html lang="en">
