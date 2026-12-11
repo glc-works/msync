@@ -1,16 +1,6 @@
-name: MSync Android APK & AAB (Clean / AppGallery Ready)
+name: MSync Android APK & AAB (Archived — Unified in mihon-sync)
 
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - "apps/android/**"
-      - ".github/workflows/android-release.yml"
-    tags:
-      - "android-v*"
-  pull_request:
-    paths:
-      - "apps/android/**"
   workflow_dispatch:
 
 permissions:

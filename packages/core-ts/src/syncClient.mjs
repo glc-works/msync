@@ -125,6 +125,24 @@ export class MsyncSyncClient {
     return files;
   }
 
+  async _ensureWebdavCollections({ baseUrl, authHeader, devicesPrefix, deviceId }) {
+    const cleanBase = String(baseUrl || "").replace(/\/+$/, "");
+    const relDir = `${String(devicesPrefix || "devices").replace(/^\/+|\/+$/g, "")}/${encodeURIComponent(deviceId)}`;
+    const segments = relDir.split("/").filter(Boolean);
+    let current = cleanBase;
+    for (const seg of segments) {
+      current = `${current}/${seg}`;
+      try {
+        await this.httpFetch(`${current}/`, {
+          method: "MKCOL",
+          headers: authHeader ? { Authorization: authHeader } : {},
+        });
+      } catch {
+        // Ignore network/method errors on servers that auto-create or disallow MKCOL.
+      }
+    }
+  }
+
   async pushSingleSnapshot({
     baseUrl,
     authHeader,
@@ -138,14 +156,19 @@ export class MsyncSyncClient {
   }) {
     const { bodyBytes, snapshotFile } = this._encodeSnapshotPayload(ops, headSeq, e2eOptions);
     const snapshotUrl = this.buildSnapshotUrl(baseUrl, devicesPrefix, deviceId, snapshotFile);
-    const snapRes = await this.httpFetch(snapshotUrl, {
+    const putInit = {
       method: "PUT",
       headers: {
         ...(authHeader ? { Authorization: authHeader } : {}),
         "Content-Type": "application/octet-stream",
       },
       body: bodyBytes,
-    });
+    };
+    let snapRes = await this.httpFetch(snapshotUrl, putInit);
+    if (!snapRes.ok && (snapRes.status === 404 || snapRes.status === 409)) {
+      await this._ensureWebdavCollections({ baseUrl, authHeader, devicesPrefix, deviceId });
+      snapRes = await this.httpFetch(snapshotUrl, putInit);
+    }
     if (!snapRes.ok) {
       throw new Error(`Snapshot upload failed: HTTP ${snapRes.status}`);
     }
