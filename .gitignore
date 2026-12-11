@@ -7,3 +7,4 @@ oh_modules/
 *.app
 .DS_Store
 apps/android/app/src/main/jniLibs/
+target/
