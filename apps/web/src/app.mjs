@@ -2543,7 +2543,7 @@ function renderPortablePluginsPanel() {
             <div style="font-weight:600; font-size:13.5px;">${escapeHtml(entry.manifest.name)} <span class="muted mono" style="font-weight:400; font-size:11.5px;">v${escapeHtml(entry.manifest.version)}</span></div>
             <div class="row" style="margin-top:4px; gap:6px; flex-wrap:wrap;">
               <span class="tag-badge">${escapeHtml(String(entry.manifest.lang || "all").toUpperCase())}</span>
-              <span class="tag-badge">${entry.kind === "declarative_html" ? "HTML Selectors" : "JSON API"}</span>
+              <span class="tag-badge">${entry.kind === "wasm_sandbox" ? "WASM Sandbox" : entry.kind === "declarative_html" ? "HTML Selectors" : "JSON API"}</span>
               ${entry.manifest.isNsfw ? `<span class="tag-badge" style="color:var(--accent);">NSFW</span>` : ""}
               <span class="tag-badge mono">SHA-256: ${escapeHtml(String(entry.sha256Hex || "").slice(0, 10))}…</span>
             </div>
@@ -2573,7 +2573,7 @@ function renderPortablePluginsPanel() {
       const m = rec.manifest;
       const opt = document.createElement("option");
       opt.value = m.pluginId;
-      opt.textContent = `${m.name} (${String(m.lang || "all").toUpperCase()} • ${rec.kind === "declarative_html" ? "HTML" : "JSON"})`;
+      opt.textContent = `${m.name} (${String(m.lang || "all").toUpperCase()} • ${rec.kind === "wasm_sandbox" ? "WASM" : rec.kind === "declarative_html" ? "HTML" : "JSON"})`;
       selectEl.appendChild(opt);
 
       const row = document.createElement("div");
@@ -2582,7 +2582,7 @@ function renderPortablePluginsPanel() {
         <div style="min-width:0;">
           <div style="font-weight:600; font-size:13.5px;">${escapeHtml(m.name)} <span class="muted mono" style="font-weight:400; font-size:11.5px;">${escapeHtml(m.pluginId)} v${escapeHtml(m.version)}</span></div>
           <div class="row" style="margin-top:4px; gap:6px; flex-wrap:wrap;">
-            <span class="tag-badge sage">${rec.kind === "declarative_html" ? "HTML Selectors" : "JSON API"}</span>
+            <span class="tag-badge sage">${rec.kind === "wasm_sandbox" ? "WASM Sandbox" : rec.kind === "declarative_html" ? "HTML Selectors" : "JSON API"}</span>
             <span class="tag-badge mono">Hosts: ${escapeHtml((m.allowedHosts || []).join(", "))}</span>
             <span class="tag-badge mono">SHA-256: ${escapeHtml(String(rec.sha256Hex || "").slice(0, 12))}…</span>
             ${m.isNsfw ? `<span class="tag-badge" style="color:var(--accent);">NSFW</span>` : ""}
