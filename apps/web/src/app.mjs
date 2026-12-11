@@ -930,16 +930,32 @@ async function handleTachibkFile(file) {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const data = unwrapEnvelope(state.bridge.importTachibkBytes(bytes, state.deviceId, Date.now()));
-    const normalizedWorks = (data.works || []).map((w) => ({
-      workId: w.workId,
-      canonicalTitle: w.titles?.canonical || w.canonicalTitle || "Untitled",
-      author: (w.properties?.authors || [])[0] || w.author || null,
-      artist: (w.properties?.artists || [])[0] || w.artist || null,
-      coverUrl: w.coverUrl || null,
-      canonicalTags: Array.isArray(w.canonicalTags) ? w.canonicalTags : [],
-      externalIds: w.externalIds || {},
-      sourceBindings: Array.isArray(w.sourceBindings) ? w.sourceBindings : [],
-    }));
+    const coverByWorkId = new Map();
+    const coverByUrl = new Map();
+    for (const op of data.syncOps || []) {
+      const thumb = op?.mangaMeta?.thumbnailUrl;
+      if (!thumb) continue;
+      if (op.mangaMeta.workId && !coverByWorkId.has(op.mangaMeta.workId)) {
+        coverByWorkId.set(op.mangaMeta.workId, thumb);
+      }
+      if (op.manga?.url && !coverByUrl.has(op.manga.url)) {
+        coverByUrl.set(op.manga.url, thumb);
+      }
+    }
+    const normalizedWorks = (data.works || []).map((w) => {
+      const bindings = Array.isArray(w.sourceBindings) ? w.sourceBindings : [];
+      const bindingCover = bindings.map((b) => coverByUrl.get(b.url)).find(Boolean) || null;
+      return {
+        workId: w.workId,
+        canonicalTitle: w.titles?.canonical || w.canonicalTitle || "Untitled",
+        author: (w.properties?.authors || [])[0] || w.author || null,
+        artist: (w.properties?.artists || [])[0] || w.artist || null,
+        coverUrl: w.coverUrl || coverByWorkId.get(w.workId) || bindingCover || null,
+        canonicalTags: Array.isArray(w.canonicalTags) ? w.canonicalTags : [],
+        externalIds: w.externalIds || {},
+        sourceBindings: bindings,
+      };
+    });
     state.pendingTachibk = { ...data, works: normalizedWorks };
     $("tachibk-summary-text").textContent =
       `${normalizedWorks.length} Canonical Works (${data.importedMangaCount} manga entries merged, ${data.importedChapterProgressCount} chapters, ${data.importedHistoryCount} history)`;
