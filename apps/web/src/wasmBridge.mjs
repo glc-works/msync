@@ -15,6 +15,14 @@ export async function loadMsyncWasm() {
 
 export function createWasmBridge(mod) {
   return {
+    coreInfo() {
+      return typeof mod.core_info === "function"
+        ? mod.core_info()
+        : JSON.stringify({
+            ok: true,
+            data: { version: "0.3.0", schemaVersion: 1, pluginAbiVersion: 1, capabilities: [] },
+          });
+    },
     canonicalizeTag(raw) {
       return mod.canonicalize_tag(raw);
     },
@@ -105,7 +113,9 @@ export function createWasmBridge(mod) {
 export function unwrapEnvelope(rawJson) {
   const parsed = JSON.parse(rawJson);
   if (!parsed.ok) {
-    throw new Error(parsed.error || "MSync core operation failed");
+    const err = new Error(parsed.error || "MSync core operation failed");
+    if (parsed.errorCode) err.code = parsed.errorCode;
+    throw err;
   }
   return parsed.data;
 }

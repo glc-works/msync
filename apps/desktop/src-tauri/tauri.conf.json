@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "identifier": "id.glcode.msync.desktop",
   "build": {
-    "frontendDist": "../../web"
+    "beforeBuildCommand": "node ../../../scripts/assemble-desktop-dist.mjs",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
