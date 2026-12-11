@@ -7,7 +7,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,45 +33,109 @@ const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
-fn is_private_host(host: &str) -> bool {
-    let lower = host
-        .trim()
+fn normalize_host(host: &str) -> String {
+    host.trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 0
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 198 && (b == 18 || b == 19))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_ip(IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn is_private_host(host: &str) -> bool {
+    let lower = normalize_host(host);
     if lower.is_empty()
         || lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
         || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
     {
         return true;
     }
     if let Ok(ip) = lower.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                let [a, b, _, _] = v4.octets();
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || (a == 100 && (64..=127).contains(&b))
-            }
-            IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    return is_private_host(&v4.to_string());
-                }
-                let seg0 = v6.segments()[0];
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || (seg0 & 0xfe00) == 0xfc00
-                    || (seg0 & 0xffc0) == 0xfe80
-            }
-        };
+        return is_private_ip(ip);
     }
     false
+}
+
+async fn resolve_host_addrs(host: String) -> Result<Vec<SocketAddr>, std::io::Error> {
+    tauri::async_runtime::spawn_blocking(move || {
+        (host.as_str(), 0u16)
+            .to_socket_addrs()
+            .map(|iter| iter.collect::<Vec<_>>())
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))?
+}
+
+struct PublicOnlyResolver {
+    pinned_initial_host: String,
+    pinned_initial_addrs: Vec<SocketAddr>,
+}
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let target_host = normalize_host(name.as_str());
+        if target_host == self.pinned_initial_host {
+            let addrs = self.pinned_initial_addrs.clone();
+            return Box::pin(async move { Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs) });
+        }
+        Box::pin(async move {
+            if is_private_host(&target_host) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("Blocked redirect to private host: {target_host}"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs = resolve_host_addrs(target_host)
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "DNS resolution returned no addresses",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if addrs.iter().any(|addr| is_private_ip(addr.ip())) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Blocked redirect to DNS alias resolving to private/loopback address",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 fn validate_http_url(url: &str) -> Result<reqwest::Url, String> {
@@ -102,23 +167,47 @@ fn validate_header(name: &str, value: &str) -> Result<(), String> {
 #[tauri::command]
 async fn msync_native_fetch(req: NativeFetchRequest) -> Result<NativeFetchResponse, String> {
     let initial_url = validate_http_url(&req.url)?;
-    let initial_was_https = initial_url.scheme() == "https";
-    let initial_was_public = initial_url
-        .host_str()
-        .is_some_and(|h| !is_private_host(h));
+    let initial_host = normalize_host(
+        initial_url
+            .host_str()
+            .ok_or_else(|| "URL is missing a host".to_string())?,
+    );
+
+    // Resolve non-LAN hostnames upfront so explicitly configured split-horizon LAN domains remain
+    // reachable, while public endpoints pin their validated IPs and block private redirect targets.
+    let public_resolver = if is_private_host(&initial_host) {
+        None
+    } else {
+        let initial_addrs = resolve_host_addrs(initial_host.clone())
+            .await
+            .map_err(|e| format!("DNS resolution failed for {initial_host}: {e}"))?;
+        if !initial_addrs.is_empty() && initial_addrs.iter().all(|a| !is_private_ip(a.ip())) {
+            Some(Arc::new(PublicOnlyResolver {
+                pinned_initial_host: initial_host,
+                pinned_initial_addrs: initial_addrs,
+            }))
+        } else {
+            None
+        }
+    };
+    let initial_was_public = public_resolver.is_some();
 
     let method = reqwest::Method::from_bytes(req.method.trim().to_ascii_uppercase().as_bytes())
         .map_err(|e| format!("Invalid HTTP method: {e}"))?;
 
     let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
+        if attempt.previous().len() > MAX_REDIRECTS {
             return attempt.error("Too many redirects");
         }
         let target = attempt.url();
         if !matches!(target.scheme(), "http" | "https") {
             return attempt.error("Blocked redirect to non-HTTP(S) scheme");
         }
-        if initial_was_https && target.scheme() != "https" {
+        let previous_was_https = attempt
+            .previous()
+            .last()
+            .is_some_and(|previous| previous.scheme() == "https");
+        if previous_was_https && target.scheme() != "https" {
             return attempt.error("Blocked HTTPS-to-HTTP redirect downgrade");
         }
         if initial_was_public && target.host_str().is_none_or(is_private_host) {
@@ -127,11 +216,13 @@ async fn msync_native_fetch(req: NativeFetchRequest) -> Result<NativeFetchRespon
         attempt.follow()
     });
 
-    let client = reqwest::Client::builder()
+    let mut client_builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
-        .redirect(redirect_policy)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .redirect(redirect_policy);
+    if let Some(resolver) = public_resolver {
+        client_builder = client_builder.dns_resolver(resolver);
+    }
+    let client = client_builder.build().map_err(|e| e.to_string())?;
 
     let mut builder = client.request(method, initial_url);
     for (k, v) in &req.headers {
