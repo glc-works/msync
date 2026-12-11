@@ -926,6 +926,125 @@ test("Real Rust WASM + SourcePluginClient: Tier-3 wasmi sandboxed WASM GraphQL P
   assert.deepEqual(page.items[0].canonicalTags, ["fantasy", "adventure"]);
 });
 
+test("Real Rust WASM v0.5.1 cross-repo golden contract: coreInfo, JSONL + legacy array Sync v1, latestUrlTemplate & errorCode", async () => {
+  const zlib = await import("node:zlib");
+
+  // 1. Introspection: v0.5.1, schemaVersion 1, browser WASM omits aidoku_aix
+  const info = unwrapEnvelope(bridge.coreInfo());
+  assert.equal(info.version, "0.5.1");
+  assert.equal(info.schemaVersion, 1);
+  assert.equal(info.pluginAbiVersion, 1);
+  assert.ok(info.capabilities.includes("sync_v1_jsonl"));
+  assert.ok(info.capabilities.includes("sync_v1_array_compat"));
+  assert.ok(info.capabilities.includes("plugin_action_filters"));
+  assert.ok(info.capabilities.includes("structured_error_codes"));
+  assert.ok(!info.capabilities.includes("aidoku_aix"));
+
+  // 2. Sync v1 canonical Gzipped JSONL encoding + forward-compatible ops + WORK_MERGE aliases
+  const ops = [
+    {
+      opId: "c-1",
+      deviceId: "mihon-android-1",
+      seq: 1,
+      timestamp: 1733400000000,
+      type: "TRACK_UPSERT",
+      manga: { source: 1, url: "/m/solo" },
+    },
+    {
+      opId: "c-2",
+      deviceId: "mihon-android-1",
+      seq: 2,
+      timestamp: 1733400001000,
+      type: "PORTABLE_REPO_UPSERT",
+    },
+    {
+      opId: "c-3",
+      deviceId: "mihon-android-1",
+      seq: 3,
+      timestamp: 1733400002000,
+      type: "WORK_MERGE",
+      targetWorkId: "wrk-primary",
+      sourceWorkId: "wrk-dup",
+    },
+  ];
+  const gzB64 = unwrapEnvelope(bridge.encodeSyncOpsGzipBase64(JSON.stringify(ops)));
+  const rawJsonl = zlib.gunzipSync(Buffer.from(gzB64, "base64")).toString("utf8").trim();
+  const lines = rawJsonl.split("\n");
+  assert.equal(lines.length, 3, "Sync v1 canonical payload must be JSONL (1 op per line)");
+  assert.ok(!rawJsonl.startsWith("["), "Sync v1 canonical payload must not be a JSON array");
+
+  const decoded = unwrapEnvelope(bridge.decodeSyncOpsGzipBase64(gzB64));
+  assert.equal(decoded.length, 3);
+  assert.equal(decoded[0].type, "TRACK_UPSERT");
+  assert.equal(decoded[1].type, "PORTABLE_REPO_UPSERT");
+  assert.equal(decoded[2].primaryWorkId, "wrk-primary");
+  assert.equal(decoded[2].absorbedWorkId, "wrk-dup");
+
+  // 3. Backward-compatible decoding of legacy gzipped JSON array payloads
+  const legacyGz = zlib
+    .gzipSync(
+      Buffer.from(
+        JSON.stringify([
+          { opId: "leg-1", deviceId: "web-old", seq: 1, timestamp: 1000, type: "MANGA_FAVORITE", favorite: true },
+        ]),
+        "utf8",
+      ),
+    )
+    .toString("base64");
+  const legacyDecoded = unwrapEnvelope(bridge.decodeSyncOpsGzipBase64(legacyGz));
+  assert.equal(legacyDecoded.length, 1);
+  assert.equal(legacyDecoded[0].opId, "leg-1");
+
+  // 4. latestUrlTemplate routing + structured errorCode on NSFW block
+  const htmlBundle = {
+    kind: "declarative_html",
+    manifest: {
+      pluginId: "id.latest-demo",
+      name: "Latest Demo",
+      lang: "id",
+      version: "1.0.0",
+      abiVersion: 1,
+      isNsfw: false,
+      allowedHosts: ["demo.example.org"],
+      maxRequestsPerMinute: 30,
+    },
+    baseUrl: "https://demo.example.org",
+    searchUrlTemplate: "https://demo.example.org/search?q={query}&page={page}",
+    popularUrlTemplate: "https://demo.example.org/popular?page={page}",
+    latestUrlTemplate: "https://demo.example.org/latest?page={page}",
+    search: { item: "article.card", title: "h3", url: "a[href]" },
+    chapters: { item: "li", name: "a", url: "a[href]" },
+    pages: { image: "img" },
+  };
+
+  let fetchedUrl = null;
+  const pluginClient = new SourcePluginClient({
+    bridge,
+    httpFetch: async (url) => {
+      fetchedUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          `<html><body><article class="card"><a href="/m/latest-1"><h3>Latest Hit</h3></a></article></body></html>`,
+      };
+    },
+  });
+  const latestPage = await pluginClient.latest({ bundle: htmlBundle, allowNsfw: false, page: 2 });
+  assert.equal(fetchedUrl, "https://demo.example.org/latest?page=2");
+  assert.equal(latestPage.items[0].title, "Latest Hit");
+
+  const nsfwBundle = {
+    ...htmlBundle,
+    manifest: { ...htmlBundle.manifest, pluginId: "id.nsfw-demo", isNsfw: true },
+  };
+  await assert.rejects(
+    () => pluginClient.search({ bundle: nsfwBundle, allowNsfw: false, query: "x" }),
+    (err) => err.code === "NSFW_BLOCKED",
+  );
+});
+
+
 
 
 

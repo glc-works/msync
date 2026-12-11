@@ -10,7 +10,9 @@
 function unwrap(rawJson) {
   const parsed = JSON.parse(rawJson);
   if (!parsed.ok) {
-    throw new Error(parsed.error || "MSync source plugin operation failed");
+    const err = new Error(parsed.error || "MSync source plugin operation failed");
+    if (parsed.errorCode) err.code = parsed.errorCode;
+    throw err;
   }
   return parsed.data;
 }
@@ -155,13 +157,42 @@ export class SourcePluginClient {
     );
   }
 
-  async search({ bundle, allowNsfw = false, query, page = 1 }) {
+  async search({
+    bundle,
+    allowNsfw = false,
+    query = "",
+    page = 1,
+    sort = null,
+    status = null,
+    genre = null,
+    hideLocked = null,
+  }) {
+    const action = {
+      action: "search",
+      query: String(query || ""),
+      page: Math.max(1, Number(page) || 1),
+      ...(sort ? { sort: String(sort) } : {}),
+      ...(status ? { status: String(status) } : {}),
+      ...(genre ? { genre: String(genre) } : {}),
+      ...(hideLocked != null ? { hideLocked: Boolean(hideLocked) } : {}),
+    };
     const out = await this.executeAction({
       bundle,
       allowNsfw,
-      action: { action: "search", query: String(query || ""), page: Math.max(1, Number(page) || 1) },
+      action,
     });
     return out.page;
+  }
+
+  async latest({ bundle, allowNsfw = false, page = 1, hideLocked = null }) {
+    return this.search({
+      bundle,
+      allowNsfw,
+      query: "",
+      page,
+      sort: "latest",
+      hideLocked,
+    });
   }
 
   async chapters({ bundle, allowNsfw = false, mangaId }) {
