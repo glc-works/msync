@@ -38,6 +38,9 @@ const state = {
   deviceId: getOrCreateDeviceId(),
   activeView: "library",
   searchQuery: "",
+  statusFilter: "all",
+  libraryLayout: "grid",
+  selectedWorkId: null,
   selectedTags: new Set(),
   pendingTachibk: null,
   pinBuffer: "",
@@ -122,6 +125,204 @@ function renderProfileHeader() {
   $("active-profile-ns").textContent = ns;
   $("sync-namespace-display").textContent = ns;
   $("btn-quick-lock").hidden = active.profileId === "default" || active.authPolicy === "NONE";
+  renderStatusFooter();
+}
+
+function renderStatusFooter() {
+  const active = getActiveProfile();
+  const ns = state.session ? `${state.session.activeSyncDevicesPrefix}/` : "devices/";
+  const syncCfg = loadProfileSyncConfig(active.profileId);
+  const backendMap = {
+    glc_drive: "GLC Drive",
+    webdav: "WebDAV",
+    s3: "S3 / R2",
+    none: "Local mode",
+  };
+  const isConfigured = Boolean(
+    (syncCfg?.backend === "glc_drive" && (syncCfg.glcAccessToken || syncCfg.baseUrl)) ||
+      (syncCfg?.backend === "webdav" && syncCfg.baseUrl) ||
+      (syncCfg?.backend === "s3" && syncCfg.s3Bucket),
+  );
+  const backendLabel = isConfigured ? backendMap[syncCfg.backend] || "Cloud Sync" : "Local mode";
+  const syncText = $("status-bar-sync");
+  if (syncText) {
+    syncText.textContent = isConfigured
+      ? `Synced · ${backendLabel} · ${active.displayName} (${ns})`
+      : `${backendLabel} · ${active.displayName} (${ns})`;
+  }
+  const dot = $("footer-sync-dot");
+  if (dot) {
+    dot.classList.toggle("ready", Boolean(state.bridge));
+  }
+  const titlesEl = $("status-bar-titles");
+  if (titlesEl) {
+    const count = getLibrary().length;
+    titlesEl.textContent = `${count} ${count === 1 ? "title" : "titles"}`;
+  }
+  const coreEl = $("status-bar-core");
+  if (coreEl && state.bridge?.coreInfo) {
+    try {
+      const info = unwrapEnvelope(state.bridge.coreInfo());
+      if (info?.version) coreEl.textContent = `msync-core v${info.version}`;
+    } catch {
+      // keep default label
+    }
+  }
+}
+
+function getWorkProgressSummary(work, progressMap) {
+  const bindingUrls = new Set((work.sourceBindings || []).map((b) => String(b.url || "")).filter(Boolean));
+  const titlePrefix = String(work.canonicalTitle || "").toLowerCase();
+
+  const rawEntries = Array.isArray(progressMap)
+    ? progressMap
+    : Object.entries(progressMap || {}).map(([key, val]) =>
+        typeof val === "object" && val !== null
+          ? { key, ...val }
+          : { key, page: Number(val) || 0, read: false },
+      );
+
+  const entries = rawEntries.filter((p) => {
+    if (p.workId && p.workId === work.workId) return true;
+    if (p.mangaUrl && bindingUrls.has(String(p.mangaUrl))) return true;
+    if (titlePrefix && p.key && String(p.key).toLowerCase().startsWith(`${titlePrefix} — `)) return true;
+    return false;
+  });
+
+  const sorted = [...entries].sort((a, b) => {
+    const na = Number(a.chapterNumber ?? a.chapter ?? 0);
+    const nb = Number(b.chapterNumber ?? b.chapter ?? 0);
+    return nb - na;
+  });
+
+  const readCount = sorted.filter((c) => Boolean(c.read)).length;
+  const declaredTotal = Number(work.totalChapters || 0);
+  const totalCount = Math.max(declaredTotal, sorted.length);
+  const unreadCount = Math.max(0, totalCount - readCount);
+  const latestNum = sorted.length > 0 ? Number(sorted[0].chapterNumber ?? sorted[0].chapter ?? 0) : 0;
+
+  let status = "unread";
+  if (totalCount > 0 && readCount >= totalCount) {
+    status = "completed";
+  } else if (readCount > 0 || sorted.some((c) => Number(c.lastPageRead ?? c.page ?? 0) > 0)) {
+    status = "reading";
+  } else if (String(work.readingStatus || "").toLowerCase() === "completed") {
+    status = "completed";
+  } else if (String(work.readingStatus || "").toLowerCase() === "reading") {
+    status = "reading";
+  }
+
+  return {
+    chapters: sorted,
+    readCount,
+    totalCount,
+    unreadCount,
+    latestNum,
+    status,
+    percent: totalCount > 0 ? Math.min(100, Math.round((readCount / totalCount) * 100)) : 0,
+  };
+}
+
+function renderLibraryInspector(work, progressMap) {
+  const workspace = $("library-workspace");
+  const panel = $("library-inspector");
+  if (!workspace || !panel) return;
+
+  if (!work) {
+    panel.hidden = true;
+    workspace.classList.remove("has-inspector");
+    return;
+  }
+
+  panel.hidden = false;
+  workspace.classList.add("has-inspector");
+
+  const coverEl = $("inspector-cover");
+  const safeCover = sanitizeSafeImageUrl(work.coverUrl);
+  if (safeCover) {
+    coverEl.innerHTML = `<img src="${escapeHtml(safeCover)}" alt="${escapeHtml(work.canonicalTitle)}" />`;
+  } else {
+    coverEl.textContent = work.canonicalTitle;
+  }
+
+  $("inspector-title").textContent = work.canonicalTitle;
+  $("inspector-author").textContent = work.author || work.artist || `${(work.sourceBindings || []).length} source(s)`;
+  $("inspector-profile-chip").textContent = getActiveProfile().displayName;
+
+  const tagsEl = $("inspector-tags");
+  tagsEl.innerHTML = "";
+  for (const tag of (work.canonicalTags || []).slice(0, 4)) {
+    const span = document.createElement("span");
+    span.className = "tag-badge";
+    span.textContent = String(tag).replace(/_/g, " ");
+    tagsEl.appendChild(span);
+  }
+
+  const summary = getWorkProgressSummary(work, progressMap);
+  $("inspector-progress-fill").style.width = `${summary.percent}%`;
+  $("inspector-progress-label").textContent =
+    summary.totalCount > 0
+      ? `${summary.percent}% Completed · ${summary.readCount} of ${summary.totalCount} chapters`
+      : "No chapters tracked yet";
+
+  const chListEl = $("inspector-chapters");
+  chListEl.innerHTML = "";
+  if (summary.chapters.length > 0) {
+    for (const ch of summary.chapters.slice(0, 6)) {
+      const row = document.createElement("div");
+      row.className = "inspector-ch-row";
+      const chNum = ch.chapterNumber ?? ch.chapter ?? "?";
+      const chName = ch.chapterName || ch.key || `Ch. ${chNum}`;
+      const pagePos = Number(ch.lastPageRead ?? ch.page ?? 0);
+      const stateText = ch.read ? "Read" : pagePos > 0 ? `Page ${pagePos}` : "Unread";
+      row.innerHTML = `
+        <div style="min-width:0;">
+          <strong>${escapeHtml(chName)}</strong>
+          <small>Ch. ${escapeHtml(String(chNum))} · ${escapeHtml(stateText)}</small>
+        </div>
+        <span class="inspector-ch-dot ${ch.read ? "read" : "unread"}"></span>
+      `;
+      chListEl.appendChild(row);
+    }
+  } else {
+    const row = document.createElement("div");
+    row.className = "inspector-ch-row";
+    row.innerHTML = `<div><strong>Ready to read</strong><small>Open full details to load online chapters or mark progress</small></div><span class="inspector-ch-dot"></span>`;
+    chListEl.appendChild(row);
+  }
+
+  const nextNum = summary.readCount > 0 ? summary.readCount + 1 : 1;
+  const markBtn = $("btn-inspector-mark-next");
+  if (markBtn) {
+    markBtn.textContent = `Mark Ch. ${nextNum} Read`;
+  }
+}
+
+function markNextChapterReadForSelected() {
+  const works = getLibrary();
+  const work = works.find((w) => w.workId === state.selectedWorkId);
+  if (!work) return;
+
+  const profileId = getActiveProfile().profileId;
+  const rawProgress = loadProfileProgress(profileId);
+  const progressMap = rawProgress && !Array.isArray(rawProgress) ? rawProgress : {};
+  const summary = getWorkProgressSummary(work, progressMap);
+  const nextCh = summary.readCount + 1;
+  const firstBinding = (work.sourceBindings || [])[0] || {};
+  const key = `${work.canonicalTitle} — Ch. ${nextCh}`;
+  progressMap[key] = {
+    workId: work.workId,
+    mangaUrl: firstBinding.url || work.workId,
+    chapterNumber: nextCh,
+    chapterName: `Ch. ${nextCh}`,
+    page: 0,
+    total: 0,
+    read: true,
+    updatedAt: Date.now(),
+  };
+  saveProfileProgress(profileId, progressMap);
+  renderLibrary();
+  showToast(`Marked ${work.canonicalTitle} Ch. ${nextCh} as read`);
 }
 
 function buildTagCatalog(works) {
@@ -145,6 +346,7 @@ function buildTagCatalog(works) {
 
 function renderLibrary() {
   const works = getLibrary();
+  const progressList = loadProfileProgress(getActiveProfile().profileId);
   const q = state.searchQuery.trim();
   const catalog = buildTagCatalog(works);
 
@@ -184,10 +386,11 @@ function renderLibrary() {
     }
   }
 
-  // Render Tag Chips
+  // Render Tag Chips (hidden cleanly when empty)
   const rail = $("library-tag-rail");
   const allChipIds = new Set([...state.selectedTags, ...recommended.map((t) => t.id)]);
   rail.innerHTML = "";
+  rail.hidden = allChipIds.size === 0;
   for (const tagId of allChipIds) {
     const item = catalog[tagId] || { id: tagId, displayName: tagId, workCount: 0 };
     const chip = document.createElement("button");
@@ -214,9 +417,15 @@ function renderLibrary() {
   // Render canonical duplicate merge suggestions (WorkMatcher SUGGEST_MERGE)
   renderMergeSuggestionsBanner(works);
 
-  // Filter works
+  // Filter works by status, tags, and search query
   const lowerQ = q.toLowerCase();
+  const summaries = new Map();
   const filtered = works.filter((w) => {
+    const summary = getWorkProgressSummary(w, progressList);
+    summaries.set(w.workId, summary);
+    if (state.statusFilter !== "all" && summary.status !== state.statusFilter) {
+      return false;
+    }
     const tags = (w.canonicalTags || []).map((t) => String(t).toLowerCase());
     for (const reqTag of state.selectedTags) {
       if (!tags.includes(reqTag)) return false;
@@ -228,17 +437,34 @@ function renderLibrary() {
     return titleMatch || authorMatch || tagMatch;
   });
 
+  const filterCountEl = $("library-filter-count");
+  if (filterCountEl) {
+    filterCountEl.textContent =
+      filtered.length === works.length
+        ? `${works.length} ${works.length === 1 ? "title" : "titles"}`
+        : `${filtered.length} / ${works.length} titles`;
+  }
+
+  if (filtered.length > 0 && !filtered.some((w) => w.workId === state.selectedWorkId)) {
+    state.selectedWorkId = filtered[0].workId;
+  } else if (filtered.length === 0) {
+    state.selectedWorkId = null;
+  }
+
   const grid = $("library-grid");
   const empty = $("library-empty");
+  grid.classList.toggle("list-mode", state.libraryLayout === "list");
   grid.innerHTML = "";
   empty.hidden = works.length > 0;
 
   if (works.length > 0 && filtered.length === 0) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No matching titles</h3><p>Try clearing tag filters or searching with an EN/ID/romaji synonym.</p></div>`;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>No matching titles</h3><p>Try switching status filters, clearing tags, or searching with an EN/ID/romaji synonym.</p></div>`;
   } else {
     for (const work of filtered) {
+      const summary = summaries.get(work.workId) || getWorkProgressSummary(work, progressList);
       const card = document.createElement("button");
-      card.className = "work-card";
+      card.className = `work-card${work.workId === state.selectedWorkId ? " selected" : ""}`;
+      card.setAttribute("aria-selected", String(work.workId === state.selectedWorkId));
       const bindingsCount = (work.sourceBindings || []).length;
       const safeCoverUrl = sanitizeSafeImageUrl(work.coverUrl);
       const coverHtml = safeCoverUrl
@@ -248,19 +474,36 @@ function renderLibrary() {
              <span class="work-cover-fallback-title">${escapeHtml(work.canonicalTitle)}</span>
              <span class="work-cover-fallback-meta">${bindingsCount} ${bindingsCount === 1 ? "source" : "sources"}</span>
            </div>`;
+      const unreadBadge =
+        summary.unreadCount > 0 ? `<span class="work-unread-badge">${summary.unreadCount}</span>` : "";
+      const subLine =
+        summary.latestNum > 0
+          ? `Ch. ${summary.latestNum} · ${summary.status.charAt(0).toUpperCase() + summary.status.slice(1)}`
+          : work.author || (work.canonicalTags || []).slice(0, 3).join(" · ") || work.workId;
       card.innerHTML = `
         <div class="work-cover">
           ${coverHtml}
+          ${unreadBadge}
           ${bindingsCount > 1 ? `<span class="work-badge">${bindingsCount} merged</span>` : ""}
         </div>
-        <div class="work-title">${escapeHtml(work.canonicalTitle)}</div>
-        <div class="work-sub">${escapeHtml(work.author || (work.canonicalTags || []).slice(0, 3).join(" · ") || work.workId)}</div>
+        <div style="min-width:0; flex:1;">
+          <div class="work-title">${escapeHtml(work.canonicalTitle)}</div>
+          <div class="work-sub">${escapeHtml(subLine)}</div>
+        </div>
       `;
-      card.addEventListener("click", () => openWorkDetail(work));
+      card.addEventListener("click", () => {
+        state.selectedWorkId = work.workId;
+        renderLibrary();
+      });
+      card.addEventListener("dblclick", () => openWorkDetail(work));
       grid.appendChild(card);
     }
   }
+
+  const selectedWork = filtered.find((w) => w.workId === state.selectedWorkId) || null;
+  renderLibraryInspector(selectedWork, progressList);
   renderTopbarSubtitle();
+  renderStatusFooter();
 }
 
 /* ---------- CANONICAL WORK MATCHER (AUTO-LINK, SUGGEST MERGE, REVERSIBLE SPLIT) ---------- */
@@ -967,6 +1210,35 @@ function bindEvents() {
     renderLibrary();
   });
 
+  document.querySelectorAll(".status-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.statusFilter = btn.dataset.status || "all";
+      document.querySelectorAll(".status-pill").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+      renderLibrary();
+    });
+  });
+
+  document.querySelectorAll(".icon-toggle-btn[data-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.libraryLayout = btn.dataset.layout === "list" ? "list" : "grid";
+      document.querySelectorAll(".icon-toggle-btn[data-layout]").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === btn));
+      });
+      renderLibrary();
+    });
+  });
+
+  const openSelectedWorkDetail = () => {
+    const work = getLibrary().find((w) => w.workId === state.selectedWorkId);
+    if (work) openWorkDetail(work, { autoLoadChapters: true });
+  };
+  $("btn-inspector-full")?.addEventListener("click", openSelectedWorkDetail);
+  $("btn-inspector-read")?.addEventListener("click", openSelectedWorkDetail);
+  $("btn-inspector-mark-next")?.addEventListener("click", markNextChapterReadForSelected);
+  $("btn-status-sync")?.addEventListener("click", () => switchView("vault"));
+
   $("btn-goto-migrate").addEventListener("click", () => switchView("migrate"));
   $("btn-empty-migrate").addEventListener("click", () => switchView("migrate"));
   $("btn-empty-reader").addEventListener("click", () => switchView("reader"));
@@ -1405,6 +1677,7 @@ function bindEvents() {
   $("btn-glc-oauth-signout")?.addEventListener("click", signOutAndRevokeGlcOAuth);
   $("btn-sync-save").addEventListener("click", () => {
     saveProfileSyncConfig(getActiveProfile().profileId, readSyncForm());
+    renderStatusFooter();
     showToast("Sync settings saved for active profile");
   });
   $("btn-sync-dryrun").addEventListener("click", runSyncDryRun);
@@ -1434,6 +1707,7 @@ async function boot() {
     $("wasm-dot").classList.add("ready");
     $("wasm-label").textContent = "Rust WASM Ready";
     onActiveProfileChanged();
+    renderStatusFooter();
     updateNormalizerLab();
     await handleGlcOAuthCallbackOnBoot();
   } catch (err) {
