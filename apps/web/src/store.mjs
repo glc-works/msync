@@ -313,7 +313,19 @@ export function saveProfileReaderPrefs(profileId, prefs) {
   writeJson(`msync.v1.profile.${profileId}.readerPrefs`, prefs);
 }
 
-export function loadProfileSyncConfig(profileId) {
+const SYNC_CONNECTION_FIELDS = [
+  "backend",
+  "baseUrl",
+  "username",
+  "password",
+  "s3Region",
+  "s3Bucket",
+  "glcAppApiUrl",
+  "scopedPath",
+  "glcAccountEmail",
+];
+
+function readProfileSyncConfig(profileId) {
   return readJson(`msync.v1.profile.${profileId}.syncConfig`, {
     backend: "webdav",
     baseUrl: "",
@@ -324,6 +336,28 @@ export function loadProfileSyncConfig(profileId) {
     e2eSaltHex: "00112233445566778899aabbccddeeff",
     headSeq: 0,
   });
+}
+
+/**
+ * A profile with `linkedToMain` always syncs through Main's current connection, so signing Main out or
+ * in again applies to it too. Main's GL ID sign-in tokens are left out: only storage access is shared.
+ */
+export function loadProfileSyncConfig(profileId) {
+  const cfg = readProfileSyncConfig(profileId);
+  if (!cfg.linkedToMain || profileId === "default") return cfg;
+  const main = readProfileSyncConfig("default");
+  const linked = { ...cfg };
+  for (const field of SYNC_CONNECTION_FIELDS) {
+    if (main[field] === undefined) delete linked[field];
+    else linked[field] = main[field];
+  }
+  if (cfg.baseUrl !== main.baseUrl || cfg.username !== main.username) {
+    // Uploaded files recorded for another account don't exist on this one.
+    delete linked.snapshotFile;
+    delete linked.snapshotSeq;
+    delete linked.opFiles;
+  }
+  return linked;
 }
 
 export function saveProfileSyncConfig(profileId, cfg) {

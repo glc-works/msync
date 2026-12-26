@@ -5,6 +5,7 @@ export const FAILED_FILE_MIN_ATTEMPTS = 5;
 export const DEFAULT_STALE_DEVICE_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const MAX_S3_LIST_PAGES = 50;
 const GL_DRIVE_BATCH_DELETE_LIMIT = 100;
+const PROFILE_INFO_FILE = "profile.json.mse2";
 
 class UnreadableSyncFileError extends Error {}
 
@@ -682,6 +683,188 @@ export class MsyncSyncClient {
     return head;
   }
 
+  /** Child folders of `relPath`, or `null` when it doesn't exist. `unsupported` means: use WebDAV instead. */
+  async _listGlDriveDirectories(glDriveApiUrl, glAuthHeader, relPath) {
+    const res = await this._fetchWithRetry(this._buildGlDriveEndpointUrl(glDriveApiUrl, "list", relPath), {
+      method: "GET",
+      headers: {
+        Authorization: glAuthHeader,
+        Accept: "application/json",
+      },
+    });
+    if (res.status === 404 || res.status === 405) return { unsupported: true, directories: null };
+    if (!res.ok) throw new Error(`GL Drive list failed: HTTP ${res.status}`);
+    const listing = await res.json();
+    if (!listing?.exists) return { unsupported: false, directories: null };
+    const directories = (listing.directories || []).filter((dir) => typeof dir === "string" && dir);
+    return { unsupported: false, directories };
+  }
+
+  /** Child names of `relPath`, or `null` when it doesn't exist. */
+  async _listWebdavDirectories(baseUrl, authHeader, relPath) {
+    const res = await this._fetchWithRetry(`${baseUrl}/${relPath}/`, {
+      method: "PROPFIND",
+      headers: {
+        ...(authHeader ? { Authorization: authHeader } : {}),
+        Depth: "1",
+        "Content-Type": "application/xml; charset=utf-8",
+      },
+      body: `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`,
+    });
+    if (res.status === 404 || res.status === 410) return null;
+    if (!res.ok && res.status !== 207) {
+      throw new Error(`WebDAV PROPFIND failed: HTTP ${res.status}`);
+    }
+    const hrefsEnv = JSON.parse(this.bridge.parseWebdavHrefs(await res.text()));
+    if (!hrefsEnv.ok) throw new Error(hrefsEnv.error || "Failed to parse WebDAV PROPFIND XML");
+
+    const names = [];
+    const prefixSegment = `/${relPath}/`;
+    for (const rawHref of hrefsEnv.data || []) {
+      const idx = rawHref.indexOf(prefixSegment);
+      if (idx === -1) continue;
+      const remainder = rawHref.slice(idx + prefixSegment.length).replace(/^\/+|\/+$/g, "");
+      if (!remainder || remainder.includes("/")) continue;
+      names.push(decodeURIComponent(remainder));
+    }
+    return names;
+  }
+
+  /** Object keys under `prefix`, relative to it, or `null` when the bucket doesn't exist. */
+  async _listS3Keys({ baseUrl, region, accessKey, secretKey, prefix }) {
+    const baseParsed = new URL(baseUrl);
+    const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
+    // Bucket root is origin + first path segment when using path-style URLs (e.g. https://endpoint/bucket/prefix)
+    const pathSegments = baseParsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+    const bucketRootUrl = new URL(`${baseParsed.origin}/${pathSegments[0] || ""}`);
+    const objectPrefix = `${[...pathSegments.slice(1), cleanPrefix].join("/")}/`;
+
+    const keys = [];
+    let continuationToken = null;
+    const seenTokens = new Set();
+    for (let page = 0; page < MAX_S3_LIST_PAGES; page++) {
+      const queryPairs = [
+        ["list-type", "2"],
+        ["prefix", objectPrefix],
+      ];
+      if (continuationToken) {
+        queryPairs.push(["continuation-token", continuationToken]);
+      }
+      const canonicalQuery = queryPairs
+        .map(([k, v]) => `${encodeS3Component(k)}=${encodeS3Component(v)}`)
+        .sort()
+        .join("&");
+      const listRes = await this._fetchWithRetry(`${bucketRootUrl.toString()}?${canonicalQuery}`, () => ({
+        method: "GET",
+        headers: this._signS3("GET", bucketRootUrl, region, accessKey, secretKey, "", canonicalQuery),
+      }));
+      if (listRes.status === 404 && page === 0) return null;
+      if (!listRes.ok) {
+        throw new Error(`S3 ListObjectsV2 failed: HTTP ${listRes.status}`);
+      }
+
+      const xml = await listRes.text();
+      const keysEnv = JSON.parse(this.bridge.parseS3ListObjectsKeys(xml));
+      if (!keysEnv.ok) throw new Error(keysEnv.error || "Failed to parse S3 ListObjectsV2 XML");
+      for (const key of keysEnv.data || []) {
+        const idx = key.indexOf(objectPrefix);
+        if (idx !== -1) keys.push(key.slice(idx + objectPrefix.length));
+      }
+
+      const nextToken = parseS3ContinuationToken(xml);
+      if (!nextToken || seenTokens.has(nextToken)) break;
+      seenTokens.add(nextToken);
+      continuationToken = nextToken;
+    }
+    return keys;
+  }
+
+  /** `connection.accessKey` selects S3. Otherwise GL Drive when it has a token, else WebDAV. */
+  async _requestFile(connection, method, relPath, bytes = null) {
+    const { baseUrl, authHeader, glDriveApiUrl, glDriveBearerToken, region, accessKey, secretKey } = connection;
+    const init = (headers) => ({
+      method,
+      headers: { ...headers, ...(bytes ? { "Content-Type": "application/octet-stream" } : {}) },
+      ...(bytes ? { body: bytes } : {}),
+    });
+    const fileUrl = `${String(baseUrl || "").replace(/\/+$/, "")}/${relPath}`;
+    if (accessKey) {
+      const payload = bytes ? uint8ArrayToBase64(bytes) : "";
+      return this._fetchWithRetry(fileUrl, () =>
+        init(this._signS3(method, new URL(fileUrl), region, accessKey, secretKey, payload)),
+      );
+    }
+    if (glDriveApiUrl && glDriveBearerToken) {
+      const res = await this._fetchWithRetry(
+        this._buildGlDriveEndpointUrl(glDriveApiUrl, "file", relPath),
+        init({ Authorization: `Bearer ${glDriveBearerToken}` }),
+      );
+      const unsupported = method === "PUT" && (res.status === 404 || res.status === 405);
+      if (!unsupported) return res;
+    }
+    return this._fetchWithRetry(fileUrl, init(authHeader ? { Authorization: authHeader } : {}));
+  }
+
+  /**
+   * Publishes a private profile's name and settings, encrypted with that profile's own passphrase, so another
+   * device can find the profile with `findProfiles`. The Android app reads and writes the same file.
+   */
+  async publishProfileInfo(connection, passphrase, { profileId, displayName, isNsfwVault, isHidden }) {
+    const info = { schemaVersion: 1, profileId, displayName, isNsfwVault, isHidden };
+    const plain = uint8ArrayToBase64(new TextEncoder().encode(JSON.stringify(info)));
+    const env = JSON.parse(this.bridge.encryptE2eMse2Base64(passphrase, plain));
+    if (!env.ok) throw new Error(env.error || "Failed to encrypt profile info");
+    const relPath = `profiles/${profileId}/${PROFILE_INFO_FILE}`;
+    const res = await this._requestFile(connection, "PUT", relPath, base64ToUint8Array(env.data));
+    if (!res.ok) throw new Error(`Profile info upload failed: HTTP ${res.status}`);
+  }
+
+  /** Private profiles in this storage that `passphrase` opens. Says nothing about the ones it doesn't open. */
+  async findProfiles(connection, passphrase) {
+    const found = [];
+    const { profileIds, reachable } = await this._listProfileIds(connection);
+    for (const profileId of profileIds) {
+      const res = await this._requestFile(reachable, "GET", `profiles/${profileId}/${PROFILE_INFO_FILE}`);
+      if (res.status === 404) continue;
+      if (!res.ok) throw new Error(`Profile info download failed: HTTP ${res.status}`);
+      const bytes = uint8ArrayToBase64(new Uint8Array(await res.arrayBuffer()));
+      const env = JSON.parse(this.bridge.decryptE2ePayloadBase64(passphrase, "", bytes));
+      if (!env.ok) continue;
+      const info = JSON.parse(new TextDecoder().decode(base64ToUint8Array(env.data)));
+      if (info?.profileId !== profileId || !String(info.displayName || "").trim()) continue;
+      found.push({
+        profileId,
+        displayName: String(info.displayName).trim(),
+        isNsfwVault: Boolean(info.isNsfwVault),
+        isHidden: Boolean(info.isHidden),
+      });
+    }
+    return found;
+  }
+
+  /** `reachable` is the connection to read those profiles with: without GL Drive's API if the server lacks it. */
+  async _listProfileIds(connection) {
+    const { baseUrl, authHeader, glDriveApiUrl, glDriveBearerToken, region, accessKey, secretKey } = connection;
+    const cleanBase = String(baseUrl || "").replace(/\/+$/, "");
+    let reachable = connection;
+    let names = null;
+    if (accessKey) {
+      const keys = await this._listS3Keys({ baseUrl: cleanBase, region, accessKey, secretKey, prefix: "profiles" });
+      names = (keys || []).filter((k) => k.endsWith(`/${PROFILE_INFO_FILE}`)).map((k) => k.split("/")[0]);
+    } else {
+      if (glDriveApiUrl && glDriveBearerToken) {
+        const listing = await this._listGlDriveDirectories(glDriveApiUrl, `Bearer ${glDriveBearerToken}`, "profiles");
+        names = listing.directories;
+        if (listing.unsupported) reachable = { baseUrl, authHeader };
+      } else {
+        reachable = { baseUrl, authHeader };
+      }
+      if (!reachable.glDriveApiUrl) names = await this._listWebdavDirectories(cleanBase, authHeader, "profiles");
+    }
+    const profileIds = [...new Set(names || [])].filter((id) => /^[A-Za-z0-9_-]{3,64}$/.test(id));
+    return { profileIds, reachable };
+  }
+
   /**
    * Discovers peer devices via GL Drive App REST API (preferred for GLC Drive) or WebDAV PROPFIND,
    * checks peer head.json concurrently, downloads ONLY unseen delta opFiles (or snapshot if peer compacted
@@ -721,66 +904,17 @@ export class MsyncSyncClient {
       webProviderConfig: null,
     });
 
-    const peerIds = new Set();
+    let directories = null;
     if (useGlDriveApi) {
-      const listApiUrl = this._buildGlDriveEndpointUrl(glDriveApiUrl, "list", cleanPrefix);
-      const listRes = await this._fetchWithRetry(listApiUrl, {
-        method: "GET",
-        headers: {
-          Authorization: glAuthHeader,
-          Accept: "application/json",
-        },
-      });
-      if (listRes.status === 404 || listRes.status === 405) {
-        useGlDriveApi = false;
-      } else if (!listRes.ok) {
-        throw new Error(`GL Drive list failed: HTTP ${listRes.status}`);
-      } else {
-        const listing = await listRes.json();
-        if (!listing?.exists) {
-          return emptyResult();
-        }
-        for (const dir of listing.directories || []) {
-          if (typeof dir === "string" && dir && dir !== localDeviceId) {
-            peerIds.add(dir);
-          }
-        }
-      }
+      const listing = await this._listGlDriveDirectories(glDriveApiUrl, glAuthHeader, cleanPrefix);
+      if (listing.unsupported) useGlDriveApi = false;
+      else directories = listing.directories;
     }
-
     if (!useGlDriveApi) {
-      const listUrl = `${cleanBase}/${cleanPrefix}/`;
-      const propRes = await this._fetchWithRetry(listUrl, {
-        method: "PROPFIND",
-        headers: {
-          ...(authHeader ? { Authorization: authHeader } : {}),
-          Depth: "1",
-          "Content-Type": "application/xml; charset=utf-8",
-        },
-        body: `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`,
-      });
-      if (propRes.status === 404 || propRes.status === 410) {
-        return emptyResult();
-      }
-      if (!propRes.ok && propRes.status !== 207) {
-        throw new Error(`WebDAV PROPFIND failed: HTTP ${propRes.status}`);
-      }
-
-      const xml = await propRes.text();
-      const hrefsEnv = JSON.parse(this.bridge.parseWebdavHrefs(xml));
-      if (!hrefsEnv.ok) throw new Error(hrefsEnv.error || "Failed to parse WebDAV PROPFIND XML");
-
-      const prefixSegment = `/${cleanPrefix}/`;
-      for (const rawHref of hrefsEnv.data || []) {
-        const idx = rawHref.indexOf(prefixSegment);
-        if (idx === -1) continue;
-        const remainder = rawHref.slice(idx + prefixSegment.length).replace(/^\/+|\/+$/g, "");
-        if (!remainder || remainder.includes("/")) continue;
-        if (remainder !== localDeviceId) {
-          peerIds.add(decodeURIComponent(remainder));
-        }
-      }
+      directories = await this._listWebdavDirectories(cleanBase, authHeader, cleanPrefix);
     }
+    if (!directories) return emptyResult();
+    const peerIds = new Set(directories.filter((dir) => dir !== localDeviceId));
 
     // Fetch all peer head.json descriptors concurrently (1 RTT instead of N sequential RTTs).
     const peerHeadEntries = (
@@ -1143,83 +1277,29 @@ export class MsyncSyncClient {
     nowMs = Date.now(),
   }) {
     const cleanBase = baseUrl.replace(/\/+$/, "");
-    const baseParsed = new URL(cleanBase);
-    // Bucket root is origin + first path segment when using path-style URLs (e.g. https://endpoint/bucket/prefix)
-    const pathSegments = baseParsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    let bucketRootUrl;
-    let objectPrefix;
-    if (pathSegments.length >= 1) {
-      bucketRootUrl = new URL(`${baseParsed.origin}/${pathSegments[0]}`);
-      const subPrefix = pathSegments.slice(1).join("/");
-      objectPrefix = [subPrefix, devicesPrefix.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/") + "/";
-    } else {
-      bucketRootUrl = new URL(`${baseParsed.origin}/`);
-      objectPrefix = `${devicesPrefix.replace(/^\/+|\/+$/g, "")}/`;
+    const keys = await this._listS3Keys({ baseUrl: cleanBase, region, accessKey, secretKey, prefix: devicesPrefix });
+    if (!keys) {
+      return {
+        state: initialState,
+        peersSynced: [],
+        peerHeads: {},
+        changedPeers: 0,
+        totalApplied: 0,
+        skippedStale: 0,
+        skippedTombstoned: 0,
+        ops: [],
+        incompletePeers: [],
+        portableRepos: {},
+        portablePlugins: {},
+        extensionStores: {},
+        tracks: {},
+        webProviderConfig: null,
+      };
     }
-
     const peerIds = new Set();
-    let continuationToken = null;
-    const seenTokens = new Set();
-    for (let page = 0; page < MAX_S3_LIST_PAGES; page++) {
-      const queryPairs = [
-        ["list-type", "2"],
-        ["prefix", objectPrefix],
-      ];
-      if (continuationToken) {
-        queryPairs.push(["continuation-token", continuationToken]);
-      }
-      const canonicalQuery = queryPairs
-        .map(([k, v]) => `${encodeS3Component(k)}=${encodeS3Component(v)}`)
-        .sort()
-        .join("&");
-      const listRes = await this._fetchWithRetry(`${bucketRootUrl.toString()}?${canonicalQuery}`, () => ({
-        method: "GET",
-        headers: this._signS3("GET", bucketRootUrl, region, accessKey, secretKey, "", canonicalQuery),
-      }));
-      if (listRes.status === 404 && page === 0) {
-        return {
-          state: initialState,
-          peersSynced: [],
-          peerHeads: {},
-          changedPeers: 0,
-          totalApplied: 0,
-          skippedStale: 0,
-          skippedTombstoned: 0,
-          ops: [],
-          incompletePeers: [],
-          portableRepos: {},
-          portablePlugins: {},
-          extensionStores: {},
-          tracks: {},
-          webProviderConfig: null,
-        };
-      }
-      if (!listRes.ok) {
-        throw new Error(`S3 ListObjectsV2 failed: HTTP ${listRes.status}`);
-      }
-
-      const xml = await listRes.text();
-      const keysEnv = JSON.parse(this.bridge.parseS3ListObjectsKeys(xml));
-      if (!keysEnv.ok) throw new Error(keysEnv.error || "Failed to parse S3 ListObjectsV2 XML");
-
-      for (const key of keysEnv.data || []) {
-        const idx = key.indexOf(objectPrefix);
-        if (idx === -1) continue;
-        const rest = key.slice(idx + objectPrefix.length);
-        const slash = rest.indexOf("/");
-        if (slash <= 0) continue;
-        const peerId = rest.slice(0, slash);
-        if (peerId && peerId !== localDeviceId) {
-          peerIds.add(peerId);
-        }
-      }
-
-      const nextToken = parseS3ContinuationToken(xml);
-      if (!nextToken || seenTokens.has(nextToken)) {
-        break;
-      }
-      seenTokens.add(nextToken);
-      continuationToken = nextToken;
+    for (const key of keys) {
+      const slash = key.indexOf("/");
+      if (slash > 0 && key.slice(0, slash) !== localDeviceId) peerIds.add(key.slice(0, slash));
     }
 
     const peerHeadEntries = (

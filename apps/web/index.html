@@ -1103,6 +1103,18 @@
           </div>
         </div>
 
+        <!-- Private profile sync: reuse Main's account, and the passphrase shared with the other devices -->
+        <div class="panel stack" style="padding:10px 12px; gap:10px;">
+          <div class="stack" id="sync-link-main-wrap" style="gap:6px;" hidden>
+            <button class="btn btn-primary btn-sm" id="btn-sync-link-main" type="button">Use Main's sync account</button>
+            <span class="muted" style="font-size:12px;">Syncs this profile to its own folder in the account Main already uses.</span>
+          </div>
+          <div class="field" id="sync-e2e-wrap">
+            <label for="sync-e2e-secret">E2E Passphrase (Private/NSFW profiles)</label>
+            <input class="input" id="sync-e2e-secret" type="password" autocomplete="off" placeholder="Must match Android Komikumo profile passphrase" />
+          </div>
+        </div>
+
         <!-- Active 2-Way External Trackers (AniList & MyAnimeList) -->
         <details class="advanced-tools" id="tracker-integrations-panel">
           <summary>External Trackers (AniList &amp; MyAnimeList) <span class="tag-badge" id="tracker-connected-count" style="margin-left:6px;">0 connected</span></summary>
@@ -1200,10 +1212,6 @@
                 <input class="input" id="sync-pass" type="password" autocomplete="off" />
               </div>
             </div>
-            <div class="field" id="sync-e2e-wrap">
-              <label for="sync-e2e-secret">E2E Passphrase (Private/NSFW profiles)</label>
-              <input class="input" id="sync-e2e-secret" type="password" placeholder="Must match Android Komikumo profile passphrase" />
-            </div>
             <div class="row">
               <button class="btn btn-sm" id="btn-sync-save" type="button">Save</button>
               <button class="btn btn-sm" id="btn-sync-dryrun" type="button">Dry-Run</button>
@@ -1235,6 +1243,7 @@
         <div class="profile-list" id="vault-profile-list"></div>
         <div class="row" style="gap:8px; flex-wrap:wrap;">
           <button class="btn btn-sm" id="btn-vault-pin-pad" type="button">Enter PIN / Stealth Unlock</button>
+          <button class="btn btn-sm" id="btn-open-find-profile" type="button">Get profile from another device</button>
         </div>
         <div class="panel stack" id="vault-biometric-card" style="padding:12px; gap:6px;" hidden>
           <label class="row-between" style="cursor:pointer; gap:10px;">
@@ -1373,6 +1382,34 @@
       </label>
       <div id="create-profile-error" style="color:var(--accent-text); font-size:13px;" hidden></div>
       <button class="btn btn-primary" id="btn-submit-create-profile" type="button">Create Profile</button>
+    </div>
+  </div>
+
+  <!-- Private profiles uploaded by the user's other devices, opened with their passphrase -->
+  <div class="backdrop" id="modal-find-profile" role="dialog" aria-modal="true" aria-labelledby="find-profile-title">
+    <div class="modal stack">
+      <div class="row-between">
+        <h3 id="find-profile-title">Add Existing Profile</h3>
+        <button class="btn btn-ghost btn-sm" id="btn-close-find-profile" type="button">Close</button>
+      </div>
+      <p class="muted" style="margin:0; font-size:13px;">Looks in Main's sync account for private profiles that use this passphrase.</p>
+      <div class="field">
+        <label for="find-prof-secret">E2E Passphrase</label>
+        <input class="input" id="find-prof-secret" type="password" autocomplete="off" placeholder="Same as on your other device" />
+      </div>
+      <div class="stack" id="find-prof-result" hidden>
+        <div class="field">
+          <label for="find-prof-select">Profile</label>
+          <select class="select" id="find-prof-select"></select>
+        </div>
+        <div class="field">
+          <label for="find-prof-pin">New PIN for this device (4–12 digits)</label>
+          <input class="input" id="find-prof-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" />
+        </div>
+        <button class="btn btn-primary" id="btn-find-prof-add" type="button">Add and Open</button>
+      </div>
+      <div id="find-prof-error" role="alert" style="color:var(--accent-text); font-size:13px;" hidden></div>
+      <button class="btn btn-primary" id="btn-find-prof-search" type="button">Find</button>
     </div>
   </div>
 

@@ -7,10 +7,12 @@ export class ProfileSessionController {
    * @param {object} bridge - Implements `addProfile`, `unlockProfileByPin` (wrapping msync-ffi / msync-wasm).
    * @param {object} [initialRegistry]
    * @param {(enabled: boolean) => void} [onPrivacyModeChange]
+   * @param {() => void} [onBeforeProfileChange] - Runs while the outgoing profile is still active.
    */
-  constructor(bridge, initialRegistry, onPrivacyModeChange = () => {}) {
+  constructor(bridge, initialRegistry, onPrivacyModeChange = () => {}, onBeforeProfileChange = () => {}) {
     this.bridge = bridge;
     this.onPrivacyModeChange = onPrivacyModeChange;
+    this.onBeforeProfileChange = onBeforeProfileChange;
     this.registry = initialRegistry || {
       profiles: [
         {
@@ -74,6 +76,7 @@ export class ProfileSessionController {
     if (!parsed.ok) {
       throw new Error(parsed.error || "PIN unlock failed");
     }
+    if (parsed.data.unlocked) this.onBeforeProfileChange();
     this.registry = parsed.data.registry;
     if (parsed.data.unlocked) {
       this.onPrivacyModeChange(Boolean(this.activeProfile.flagSecure));
@@ -89,6 +92,7 @@ export class ProfileSessionController {
     if (target.authPolicy !== "NONE") {
       throw new Error("Profile requires biometric or PIN authentication");
     }
+    this.onBeforeProfileChange();
     this.registry = { ...this.registry, activeProfileId: target.profileId };
     this.onPrivacyModeChange(Boolean(target.flagSecure));
     return target;
@@ -98,6 +102,7 @@ export class ProfileSessionController {
   onAppBackground() {
     const active = this.activeProfile;
     if (active.profileId !== "default" && active.authPolicy !== "NONE") {
+      this.onBeforeProfileChange();
       this.registry = { ...this.registry, activeProfileId: "default" };
       this.onPrivacyModeChange(false);
       return true;

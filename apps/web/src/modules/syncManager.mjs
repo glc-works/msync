@@ -251,13 +251,32 @@ export function createSyncManager(ctx) {
   let autoPushTimer = null;
   let livePollTimer = null;
   let pushInFlight = false;
-  let pendingAutoPush = false;
+  const pendingPushProfiles = new Set();
+  // Kept in memory only, so it has to be typed again after the app restarts.
+  const e2eSecretByProfile = new Map();
+  const publishedInfoByProfile = new Map();
   let isApplyingRemoteSync = false;
   let lastPullAtMs = 0;
   const peerHeadsByProfile = new Map();
   const incompletePullByProfile = new Map();
   let autoSyncPhase = "idle"; // "idle" | "pending" | "syncing" | "synced" | "error"
   let lastAutoSyncError = "";
+
+  function hasPendingPush() {
+    return Boolean(autoPushTimer || pendingPushProfiles.has(getActiveProfile().profileId));
+  }
+
+  function getE2eSecret(profileId) {
+    return e2eSecretByProfile.get(profileId) || "";
+  }
+
+  function rememberE2eSecret(secret) {
+    e2eSecretByProfile.set(getActiveProfile().profileId, String(secret || ""));
+  }
+
+  function isActiveProfileId(profileId) {
+    return getActiveProfile().profileId === profileId;
+  }
 
   function getPersistedPeerHeads(profileId) {
     if (!peerHeadsByProfile.has(profileId)) {
@@ -333,7 +352,7 @@ export function createSyncManager(ctx) {
       online,
       phase: autoSyncPhase,
       error: lastAutoSyncError,
-      hasPendingPush: Boolean(autoPushTimer || pendingAutoPush),
+      hasPendingPush: hasPendingPush(),
       wifiBlocked: isAutoSyncBlockedOnCurrentNetwork(),
     });
     if (!banner) {
@@ -355,7 +374,7 @@ export function createSyncManager(ctx) {
         void startGlcOAuthSignIn({ prompt: "login" });
       } else if (banner.kind === "wifi_paused" || banner.kind === "error") {
         void pullSyncPeers({ silent: false, incremental: true }).then(() => {
-          if (autoPushTimer || pendingAutoPush) {
+          if (hasPendingPush()) {
             return pushSyncSnapshot({ silent: false });
           }
         });
@@ -562,6 +581,7 @@ export function createSyncManager(ctx) {
 
       const targetProfileId = pending.profileId || getActiveProfile().profileId;
       const cfg = loadProfileSyncConfig(targetProfileId);
+      delete cfg.linkedToMain;
       cfg.backend = "glc";
       cfg.baseUrl = paired.syncBaseUrl || DEFAULT_GLC_OAUTH_CONFIG.driveDavEndpoint;
       cfg.glcAppApiUrl = paired.appApiUrl || DEFAULT_GLC_OAUTH_CONFIG.driveAppApiEndpoint;
@@ -577,6 +597,11 @@ export function createSyncManager(ctx) {
       saveOnboardingSeen(true);
       hydrateSyncForm();
       if (typeof renderStatusFooter === "function") renderStatusFooter();
+      if (!isActiveProfileId(targetProfileId)) {
+        // Leaving for the sign-in page auto-locks a PIN profile, so its library can't be downloaded yet.
+        showToast(`Signed in as ${paired.email} · Open the profile you signed in from to sync it`);
+        return true;
+      }
       setSyncLoadingStage(`Signed in as ${paired.email} · Downloading your library…`);
       showToast(`Signed in as ${paired.email} · Syncing…`);
       // Pull remote library without popping open raw sync settings.
@@ -651,11 +676,15 @@ export function createSyncManager(ctx) {
       clearTimeout(autoPushTimer);
       autoPushTimer = null;
     }
-    pendingAutoPush = false;
     autoSyncPhase = "idle";
     lastAutoSyncError = "";
     const profileId = getActiveProfile().profileId;
+    pendingPushProfiles.delete(profileId);
     const cfg = loadProfileSyncConfig(profileId);
+    if (cfg.linkedToMain) {
+      unlinkFromMain(profileId, cfg);
+      return;
+    }
     try {
       const oauth = new GlcOAuthPkceClient({ httpFetch: getRuntimeHttpFetch() });
       if (cfg.password && String(cfg.password).startsWith("gld_")) {
@@ -680,14 +709,113 @@ export function createSyncManager(ctx) {
       // Ensure the next Sign In prompts account.glcode.id so the user can choose a different account.
       cfg.glcForceAccountChooser = true;
       saveProfileSyncConfig(profileId, cfg);
-      peerHeadsByProfile.delete(profileId);
-      incompletePullByProfile.delete(profileId);
-      saveProfilePeerHeads(profileId, {});
-      saveProfileSyncOpSignatures(profileId, {});
+      clearSyncedFileState(profileId);
       hydrateSyncForm();
       if (typeof renderStatusFooter === "function") renderStatusFooter();
       showToast("Signed out of GLC Drive");
     }
+  }
+
+  function clearSyncedFileState(profileId) {
+    peerHeadsByProfile.delete(profileId);
+    incompletePullByProfile.delete(profileId);
+    saveProfilePeerHeads(profileId, {});
+    saveProfileSyncOpSignatures(profileId, {});
+  }
+
+  function canLinkToMain(profileId) {
+    return profileId !== "default" && !loadProfileSyncConfig(profileId).baseUrl && canShareMainAccount();
+  }
+
+  function canShareMainAccount() {
+    const main = loadProfileSyncConfig("default");
+    if (!main.baseUrl || !(main.password || main.username)) return false;
+    // Short-lived GL ID tokens are rotated by the profile that owns them, so only a device token can be shared.
+    return main.backend !== "glc" || String(main.password || "").startsWith("gld_");
+  }
+
+  async function linkActiveProfileToMain() {
+    const active = getActiveProfile();
+    if (!canLinkToMain(active.profileId)) return { ok: false, skipped: true };
+    saveProfileSyncConfig(active.profileId, { ...loadProfileSyncConfig(active.profileId), linkedToMain: true });
+    saveProfileSyncConfig(active.profileId, loadProfileSyncConfig(active.profileId));
+    clearSyncedFileState(active.profileId);
+    hydrateSyncForm();
+    if (typeof renderStatusFooter === "function") renderStatusFooter();
+    if (active.e2eEncryptedSync && !getE2eSecret(active.profileId)) {
+      showToast("Connected. Enter this profile's E2E passphrase, then tap Sync Now.");
+      $("sync-e2e-secret")?.focus?.();
+      return { ok: true, needsPassphrase: true };
+    }
+    const pulled = await pullSyncPeers();
+    if (pulled?.ok) await pushSyncSnapshot({ silent: true });
+    return pulled;
+  }
+
+  function buildConnection(cfg) {
+    return cfg.backend === "s3"
+      ? { baseUrl: cfg.baseUrl, region: cfg.s3Region || "auto", accessKey: cfg.username, secretKey: cfg.password }
+      : { baseUrl: cfg.baseUrl, authHeader: buildWebdavAuthHeader(cfg), ...buildGlDriveApiOptions(cfg) };
+  }
+
+  /** Lets the user's other devices find this profile. Sent once per session, so a lost file comes back. */
+  async function publishProfileInfo(client, profile, cfg, secret) {
+    if (profile.profileId === "default" || !secret) return;
+    const info = {
+      profileId: profile.profileId,
+      displayName: profile.displayName,
+      isNsfwVault: profile.nsfwPolicy === "ALLOW",
+      isHidden: Boolean(profile.isHidden),
+    };
+    const key = JSON.stringify([cfg.baseUrl, cfg.username, secret, info]);
+    if (publishedInfoByProfile.get(profile.profileId) === key) return;
+    try {
+      await client.publishProfileInfo(buildConnection(cfg), secret, info);
+      publishedInfoByProfile.set(profile.profileId, key);
+    } catch (err) {
+      // The library itself did sync. The next upload tries this again.
+      console.warn("Profile info upload failed", err);
+    }
+  }
+
+  /** Private profiles in Main's account that `passphrase` opens and this device doesn't have yet. */
+  async function findPrivateProfiles(passphrase) {
+    if (!canShareMainAccount()) throw new Error("Connect Main to cloud sync first.");
+    const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: getRuntimeHttpFetch() });
+    const found = await client.findProfiles(buildConnection(loadProfileSyncConfig("default")), passphrase);
+    return found.filter((info) => !state.session.registry.profiles.some((p) => p.profileId === info.profileId));
+  }
+
+  /** Adds a profile returned by `findPrivateProfiles`. It downloads once it is opened. */
+  function addFoundProfile({ profileId, displayName, isNsfwVault, isHidden }, { pin, passphrase }) {
+    // Two profiles with one PIN would leave the second impossible to open.
+    if (unwrapEnvelope(state.bridge.unlockProfileByPin(JSON.stringify({ registry: state.session.registry, pin }))).unlocked) {
+      throw new Error("Choose a different PIN.");
+    }
+    state.session.addProfile({
+      displayName,
+      profileId,
+      pin,
+      allowNsfw: isNsfwVault,
+      isHidden,
+      flagSecure: true,
+      autoLockSeconds: 60,
+      e2eEncryptedSync: true,
+    });
+    clearSyncedFileState(profileId);
+    e2eSecretByProfile.set(profileId, passphrase);
+    saveProfileSyncConfig(profileId, { ...loadProfileSyncConfig(profileId), linkedToMain: true });
+    saveProfileSyncConfig(profileId, loadProfileSyncConfig(profileId));
+  }
+
+  /** Main still uses the shared device token, so this only disconnects the profile and revokes nothing. */
+  function unlinkFromMain(profileId, cfg) {
+    const next = { e2eSaltHex: cfg.e2eSaltHex, headSeq: cfg.headSeq, backend: cfg.backend, baseUrl: "" };
+    saveProfileSyncConfig(profileId, { ...next, username: "", password: "", s3Region: "auto", s3Bucket: "" });
+    clearSyncedFileState(profileId);
+    hydrateSyncForm();
+    if (typeof renderStatusFooter === "function") renderStatusFooter();
+    showToast("This profile no longer syncs. Main stays connected.");
   }
 
   function updateSyncBackendFields() {
@@ -717,20 +845,24 @@ export function createSyncManager(ctx) {
     $("sync-s3-region").value = cfg.s3Region || "auto";
     $("sync-user").value = cfg.username || "";
     $("sync-pass").value = cfg.password || "";
+    $("sync-e2e-secret").value = getE2eSecret(getActiveProfile().profileId);
+    $("sync-link-main-wrap").hidden = !canLinkToMain(getActiveProfile().profileId);
     $("sync-output").hidden = true;
     updateSyncBackendFields();
   }
 
   function readSyncForm() {
     const prev = loadProfileSyncConfig(getActiveProfile().profileId);
-    return {
-      ...prev,
+    const form = {
       backend: $("sync-backend").value,
       baseUrl: $("sync-url").value.trim(),
       s3Region: $("sync-s3-region").value.trim() || "auto",
       username: $("sync-user").value.trim(),
       password: $("sync-pass").value,
     };
+    const next = { ...prev, ...form };
+    if (Object.keys(form).some((k) => form[k] !== (prev[k] ?? ""))) delete next.linkedToMain;
+    return next;
   }
 
   function buildWebdavAuthHeader(cfg) {
@@ -1036,8 +1168,8 @@ export function createSyncManager(ctx) {
       gzipBase64Bytes: encoded.length,
     };
 
-    if (active.e2eEncryptedSync || $("sync-e2e-secret").value) {
-      const secret = $("sync-e2e-secret").value || "demo-passphrase";
+    if (active.e2eEncryptedSync || getE2eSecret(active.profileId)) {
+      const secret = getE2eSecret(active.profileId) || "demo-passphrase";
       const encrypted = unwrapEnvelope(state.bridge.encryptE2eMse2Base64(secret, encoded));
       const decrypted = unwrapEnvelope(state.bridge.decryptE2ePayloadBase64(secret, "", encrypted));
       out.e2eEnvelope = "MSE2 (PBKDF2-SHA256 120k + AES-256-GCM, Android mihon-sync compatible)";
@@ -1088,7 +1220,7 @@ export function createSyncManager(ctx) {
   function canAutoSync(active, cfg) {
     if (!state.bridge || !state.session || !cfg?.baseUrl) return false;
     if (cfg.backend === "glc" && !cfg.password) return false;
-    const e2eSecret = $("sync-e2e-secret")?.value || "";
+    const e2eSecret = getE2eSecret(active?.profileId);
     if (active?.e2eEncryptedSync && !e2eSecret) return false;
     return true;
   }
@@ -1102,6 +1234,10 @@ export function createSyncManager(ctx) {
   }
 
   function setSyncFinishedPhase(profileId, cfg) {
+    if (!isActiveProfileId(profileId)) {
+      setAutoSyncPhase("idle");
+      return;
+    }
     const incomplete = incompletePullByProfile.get(profileId) || "";
     setAutoSyncPhase(incomplete ? "error" : "synced", cfg, incomplete);
   }
@@ -1159,13 +1295,13 @@ export function createSyncManager(ctx) {
       if (!silent) showToast("Enter a WebDAV, GLC Drive, or S3 endpoint URL first.");
       return { ok: false, skipped: true };
     }
-    const e2eSecret = $("sync-e2e-secret")?.value || "";
+    const e2eSecret = getE2eSecret(active.profileId);
     if (active.e2eEncryptedSync && !e2eSecret) {
       if (!silent) showToast("This private profile requires an E2E passphrase before syncing.");
       return { ok: false, skipped: true };
     }
     if (pushInFlight) {
-      pendingAutoPush = true;
+      pendingPushProfiles.add(active.profileId);
       return { ok: true, queued: true };
     }
     if (autoPushTimer) {
@@ -1181,8 +1317,10 @@ export function createSyncManager(ctx) {
         ? { secret: e2eSecret, format: "mse2", saltHex: cfg.e2eSaltHex }
         : null;
     try {
-      const activeCfg = await ensureFreshGlcAccessToken(active.profileId, cfg);
+      // Read before the first await: the vault can lock mid-push, and these follow the active profile.
+      const devicesPrefix = state.session.activeSyncDevicesPrefix;
       const ops = buildSnapshotOpsFromLibrary();
+      const activeCfg = await ensureFreshGlcAccessToken(active.profileId, cfg);
       const prevSigs = loadProfileSyncOpSignatures(active.profileId);
       const nextSigs = {};
       const changedOps = [];
@@ -1199,6 +1337,7 @@ export function createSyncManager(ctx) {
       const existingOpFiles = Array.isArray(activeCfg.opFiles) ? activeCfg.opFiles : [];
 
       if (!forceSnapshot && hasExistingSnapshot && changedOps.length === 0 && !hadRemovals) {
+        await publishProfileInfo(client, active, activeCfg, e2eSecret);
         setSyncFinishedPhase(active.profileId, activeCfg);
         if (!silent) showToast("Already up to date (0 changes to upload)");
         return { ok: true, unchanged: true };
@@ -1226,7 +1365,7 @@ export function createSyncManager(ctx) {
                 region: activeCfg.s3Region || "auto",
                 accessKey: activeCfg.username,
                 secretKey: activeCfg.password,
-                devicesPrefix: state.session.activeSyncDevicesPrefix,
+                devicesPrefix,
                 deviceId: state.deviceId,
                 deviceName: "Komikumo Web PWA",
                 ops: deltaOps,
@@ -1242,7 +1381,7 @@ export function createSyncManager(ctx) {
                 baseUrl: activeCfg.baseUrl,
                 authHeader: buildWebdavAuthHeader(activeCfg),
                 ...buildGlDriveApiOptions(activeCfg),
-                devicesPrefix: state.session.activeSyncDevicesPrefix,
+                devicesPrefix,
                 deviceId: state.deviceId,
                 deviceName: "Komikumo Web PWA",
                 ops: deltaOps,
@@ -1265,7 +1404,7 @@ export function createSyncManager(ctx) {
                 region: activeCfg.s3Region || "auto",
                 accessKey: activeCfg.username,
                 secretKey: activeCfg.password,
-                devicesPrefix: state.session.activeSyncDevicesPrefix,
+                devicesPrefix,
                 deviceId: state.deviceId,
                 deviceName: "Komikumo Web PWA",
                 ops,
@@ -1279,7 +1418,7 @@ export function createSyncManager(ctx) {
                 baseUrl: activeCfg.baseUrl,
                 authHeader: buildWebdavAuthHeader(activeCfg),
                 ...buildGlDriveApiOptions(activeCfg),
-                devicesPrefix: state.session.activeSyncDevicesPrefix,
+                devicesPrefix,
                 deviceId: state.deviceId,
                 deviceName: "Komikumo Web PWA",
                 ops,
@@ -1298,6 +1437,7 @@ export function createSyncManager(ctx) {
       activeCfg.lastSyncedAtMs = Date.now();
       saveProfileSyncConfig(active.profileId, activeCfg);
       saveProfileSyncOpSignatures(active.profileId, nextSigs);
+      await publishProfileInfo(client, active, activeCfg, e2eSecret);
       setSyncFinishedPhase(active.profileId, activeCfg);
       ctx.social?.scheduleLibraryCatalogContribution?.(2500);
       if (!silent) {
@@ -1313,6 +1453,10 @@ export function createSyncManager(ctx) {
       }
       return { ok: true, head, delta: canUseDelta };
     } catch (err) {
+      if (!isActiveProfileId(active.profileId)) {
+        setAutoSyncPhase("idle");
+        return { ok: false, error: err.message };
+      }
       setAutoSyncPhase("error", cfg, err.message);
       if (!silent) {
         if ($("sync-output")) {
@@ -1324,10 +1468,7 @@ export function createSyncManager(ctx) {
       return { ok: false, error: err.message };
     } finally {
       pushInFlight = false;
-      if (pendingAutoPush) {
-        pendingAutoPush = false;
-        scheduleAutoPush("trailing", { delayMs: 2500 });
-      }
+      schedulePendingPush();
     }
   }
 
@@ -1370,6 +1511,23 @@ export function createSyncManager(ctx) {
       pushSyncSnapshot({ silent: true }).catch(() => {});
     }, delayMs);
     return true;
+  }
+
+  /** A push queued for a profile that has since locked stays queued until that profile is open again. */
+  function schedulePendingPush() {
+    if (pushInFlight || !pendingPushProfiles.delete(getActiveProfile().profileId)) return;
+    scheduleAutoPush("trailing", { delayMs: 2500 });
+  }
+
+  /** Call once the newly opened profile's library is loaded. */
+  function syncOpenedProfile() {
+    const active = getActiveProfile();
+    if (active.e2eEncryptedSync && loadProfileSyncConfig(active.profileId).baseUrl && !getE2eSecret(active.profileId)) {
+      showToast("Sync is paused for this profile. Enter its E2E passphrase in Sync settings.");
+      return;
+    }
+    if (!isActiveProfileId("default")) maybeAutoPullOnResume({ force: true });
+    schedulePendingPush();
   }
 
   function flushPendingAutoPush() {
@@ -1415,7 +1573,7 @@ export function createSyncManager(ctx) {
     return {
       phase: autoSyncPhase,
       error: lastAutoSyncError,
-      hasPendingPush: Boolean(autoPushTimer || pendingAutoPush),
+      hasPendingPush: hasPendingPush(),
       livePollingActive: Boolean(livePollTimer),
     };
   }
@@ -1428,7 +1586,7 @@ export function createSyncManager(ctx) {
       if (!silent) showToast("Enter a WebDAV, GLC Drive, or S3 endpoint URL first.");
       return;
     }
-    const e2eSecret = $("sync-e2e-secret")?.value || "";
+    const e2eSecret = getE2eSecret(active.profileId);
     const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: getRuntimeHttpFetch() });
     const e2eOptions = e2eSecret ? { secret: e2eSecret, saltHex: cfg.e2eSaltHex } : null;
     const knownPeerHeads = incremental ? getPersistedPeerHeads(active.profileId) : null;
@@ -1441,6 +1599,7 @@ export function createSyncManager(ctx) {
     }
     setAutoSyncPhase("syncing", cfg);
     try {
+      const devicesPrefix = state.session.activeSyncDevicesPrefix;
       const activeCfg = await ensureFreshGlcAccessToken(active.profileId, cfg);
       let merged =
         activeCfg.backend === "s3"
@@ -1449,7 +1608,7 @@ export function createSyncManager(ctx) {
               region: activeCfg.s3Region || "auto",
               accessKey: activeCfg.username,
               secretKey: activeCfg.password,
-              devicesPrefix: state.session.activeSyncDevicesPrefix,
+              devicesPrefix,
               localDeviceId: state.deviceId,
               e2eOptions,
               knownPeerHeads,
@@ -1458,7 +1617,7 @@ export function createSyncManager(ctx) {
               baseUrl: activeCfg.baseUrl,
               authHeader: buildWebdavAuthHeader(activeCfg),
               ...buildGlDriveApiOptions(activeCfg),
-              devicesPrefix: state.session.activeSyncDevicesPrefix,
+              devicesPrefix,
               localDeviceId: state.deviceId,
               e2eOptions,
               knownPeerHeads,
@@ -1479,7 +1638,7 @@ export function createSyncManager(ctx) {
           const migrated = await client.pullAndMergeWebdavPeers({
             baseUrl: canonicalBaseUrl,
             authHeader: buildWebdavAuthHeader(activeCfg),
-            devicesPrefix: state.session.activeSyncDevicesPrefix,
+            devicesPrefix,
             localDeviceId: state.deviceId,
             e2eOptions,
             knownPeerHeads: null,
@@ -1493,6 +1652,13 @@ export function createSyncManager(ctx) {
         } catch {
           // Keep current endpoint if probe fails (e.g., offline or scoped to another folder)
         }
+      }
+
+      // The library below belongs to whichever profile is active now, so a vault that locked during the
+      // download must not be merged into Main. Its peer heads stay unsaved so the next pull gets it all.
+      if (!isActiveProfileId(active.profileId)) {
+        setAutoSyncPhase("idle");
+        return { ok: false, skipped: true };
       }
 
       if (merged.peerHeads && typeof merged.peerHeads === "object") {
@@ -2053,6 +2219,10 @@ export function createSyncManager(ctx) {
         peersSynced: merged.peersSynced.length,
       };
     } catch (err) {
+      if (!isActiveProfileId(active.profileId)) {
+        setAutoSyncPhase("idle");
+        return { ok: false, error: err.message };
+      }
       setAutoSyncPhase("error", cfg, err.message);
       if (!silent) {
         if ($("sync-output")) {
@@ -2134,6 +2304,11 @@ export function createSyncManager(ctx) {
   }
 
   return {
+    rememberE2eSecret,
+    linkActiveProfileToMain,
+    findPrivateProfiles,
+    addFoundProfile,
+    syncOpenedProfile,
     getGlcOAuthRedirectUri,
     updateGlcOAuthStatusUi,
     startGlcOAuthSignIn,

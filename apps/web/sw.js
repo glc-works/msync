@@ -35,6 +35,7 @@ const APP_SHELL = [
   "./src/modules/homeSearchView.mjs",
   "./src/modules/workDetailView.mjs",
   "./src/modules/profileVaultView.mjs",
+  "./src/modules/findProfileModal.mjs",
   "./src/modules/readerManager.mjs",
   "./src/modules/syncManager.mjs",
   "./src/modules/pluginsManager.mjs",
