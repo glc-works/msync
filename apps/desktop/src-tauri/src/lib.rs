@@ -27,6 +27,7 @@ pub struct NativeFetchResponse {
     pub status: u16,
     pub content_type: String,
     pub body_base64: String,
+    pub headers: HashMap<String, String>,
 }
 
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -315,10 +316,28 @@ async fn msync_native_fetch(req: NativeFetchRequest) -> Result<NativeFetchRespon
         }
         bytes.extend_from_slice(&chunk);
     }
+    let mut resp_headers = HashMap::new();
+    for name in [
+        "content-type",
+        "retry-after",
+        "etag",
+        "cache-control",
+        "location",
+        "content-length",
+        "last-modified",
+    ] {
+        if let Some(val) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
+            resp_headers.insert(name.to_string(), val.to_string());
+        }
+    }
+    resp_headers
+        .entry("content-type".to_string())
+        .or_insert_with(|| content_type.clone());
     Ok(NativeFetchResponse {
         status,
         content_type,
         body_base64: BASE64.encode(bytes),
+        headers: resp_headers,
     })
 }
 

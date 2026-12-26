@@ -33,6 +33,7 @@ data class NativeFetchResponse(
     val status: Int,
     val contentType: String,
     val bodyBase64: String,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -205,10 +206,19 @@ class NativeHttpClient(
                             out.write(buf, 0, read)
                         }
                     }
+                    val safeHeaders = linkedMapOf<String, String>()
+                    for (name in listOf("content-type", "retry-after", "etag", "cache-control", "location", "content-length", "last-modified")) {
+                        val value = response.header(name)
+                        if (!value.isNullOrBlank()) {
+                            safeHeaders[name] = value
+                        }
+                    }
+                    safeHeaders.putIfAbsent("content-type", respContentType)
                     return@withContext NativeFetchResponse(
                         status = status,
                         contentType = respContentType,
                         bodyBase64 = Base64.getEncoder().encodeToString(out.toByteArray()),
+                        headers = safeHeaders,
                     )
                 }
             }

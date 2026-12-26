@@ -93,6 +93,8 @@ class MainActivity : ComponentActivity() {
     private var notifPermAsked: Boolean = false
     @Volatile
     private var appReady: Boolean = false
+    @Volatile
+    private var trustedAppPageActive: Boolean = false
     private var launchStartMs: Long = 0L
 
     private var lastSafeTopDp: Float = 0f
@@ -296,11 +298,22 @@ class MainActivity : ComponentActivity() {
         wv.addJavascriptInterface(MsyncAndroidBridge(), "__MSYNC_ANDROID_BRIDGE__")
 
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(
+                view: WebView?,
+                url: String?,
+                favicon: android.graphics.Bitmap?,
+            ) {
+                super.onPageStarted(view, url, favicon)
+                trustedAppPageActive = url != null && AssetMimeResolver.isAppAssetUrl(url)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                val isAppOrigin = url != null && AssetMimeResolver.isAppAssetUrl(url)
+                trustedAppPageActive = isAppOrigin
                 pushSafeAreaCssInsets()
                 // Release splash screen even if landing on external OAuth host.
-                if (url != null && !AssetMimeResolver.isAppAssetUrl(url)) {
+                if (url != null && !isAppOrigin) {
                     appReady = true
                 }
             }
@@ -569,8 +582,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class MsyncAndroidBridge {
+        private fun isTrustedCaller(): Boolean = trustedAppPageActive
+
         @JavascriptInterface
         fun nativeFetch(reqId: String, reqJson: String) {
+            if (!isTrustedCaller()) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
+                        val jsCall = "window.__MSYNC_ANDROID_RESOLVE__ && window.__MSYNC_ANDROID_RESOLVE__(${
+                            JSONObject.quote(reqId)
+                        }, false, ${JSONObject.quote("Blocked untrusted WebView origin")});"
+                        webView.evaluateJavascript(jsCall, null)
+                    }
+                }
+                return
+            }
             lifecycleScope.launch {
                 val (ok, payload) = try {
                     true to nativeHttp.executeJson(reqJson)
@@ -589,6 +615,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun requestNotificationPermission() {
+            if (!isTrustedCaller()) return
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
             if (NotificationHelper.hasNotificationPermission(this@MainActivity)) return
             if (notifPermAsked) return
@@ -602,6 +629,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun showNotification(channel: String, notifId: Int, title: String, body: String) {
+            if (!isTrustedCaller()) return
             NotificationHelper.showNotification(
                 context = this@MainActivity,
                 channelKey = channel,
@@ -619,6 +647,7 @@ class MainActivity : ComponentActivity() {
             progress: Int,
             max: Int,
         ) {
+            if (!isTrustedCaller()) return
             if (active) {
                 DownloadForegroundService.update(
                     context = this@MainActivity,
@@ -634,6 +663,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun setKeepScreenOn(enabled: Boolean) {
+            if (!isTrustedCaller()) return
             runOnUiThread {
                 if (enabled) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -645,6 +675,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun setImmersiveMode(enabled: Boolean) {
+            if (!isTrustedCaller()) return
             runOnUiThread {
                 applyImmersiveMode(enabled)
             }
@@ -652,11 +683,13 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun setVolumeKeysEnabled(enabled: Boolean) {
+            if (!isTrustedCaller()) return
             volumeKeysEnabled = enabled
         }
 
         @JavascriptInterface
         fun checkAppUpdate(silent: Boolean) {
+            if (!isTrustedCaller()) return
             lifecycleScope.launch {
                 val result = AppUpdateChecker.checkForUpdate(
                     httpClient = nativeHttp,
@@ -684,10 +717,11 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
-        fun canInstallInAppUpdate(): Boolean = selfUpdater.isSupported
+        fun canInstallInAppUpdate(): Boolean = isTrustedCaller() && selfUpdater.isSupported
 
         @JavascriptInterface
         fun startInAppUpdate(downloadUrl: String, versionTag: String) {
+            if (!isTrustedCaller()) return
             if (!selfUpdater.isSupported) {
                 runOnUiThread { openExternalUri(downloadUrl) }
                 return
@@ -716,24 +750,36 @@ class MainActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
-        fun isApkExtensionsSupported(): Boolean = BuildConfig.ENABLE_APK_EXTENSIONS
+        fun isApkExtensionsSupported(): Boolean = isTrustedCaller() && BuildConfig.ENABLE_APK_EXTENSIONS
 
         @JavascriptInterface
-        fun getDistributionFlavor(): String = BuildConfig.DISTRIBUTION_FLAVOR
+        fun getDistributionFlavor(): String = if (isTrustedCaller()) BuildConfig.DISTRIBUTION_FLAVOR else ""
 
         @JavascriptInterface
-        fun isTelemetrySupported(): Boolean = telemetry.isSupported
+        fun isTelemetrySupported(): Boolean = isTrustedCaller() && telemetry.isSupported
 
         @JavascriptInterface
         fun setTelemetryEnabled(enabled: Boolean) {
+            if (!isTrustedCaller()) return
             telemetry.setEnabled(enabled)
         }
 
         @JavascriptInterface
-        fun getUsageStatsWebsiteId(): String = BuildConfig.UMAMI_WEBSITE_ID
+        fun getUsageStatsWebsiteId(): String = if (isTrustedCaller()) BuildConfig.UMAMI_WEBSITE_ID else ""
 
         @JavascriptInterface
         fun apkExtCall(reqId: String, action: String, payloadJson: String) {
+            if (!isTrustedCaller()) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
+                        val jsCall = "window.__MSYNC_ANDROID_EXT_RESOLVE__ && window.__MSYNC_ANDROID_EXT_RESOLVE__(${
+                            JSONObject.quote(reqId)
+                        }, false, ${JSONObject.quote("Blocked untrusted WebView origin")});"
+                        webView.evaluateJavascript(jsCall, null)
+                    }
+                }
+                return
+            }
             lifecycleScope.launch {
                 val (ok, payload) = try {
                     true to apkExtHost.handleAction(action, payloadJson)
@@ -752,6 +798,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun setPrivacyMode(enabled: Boolean) {
+            if (!isTrustedCaller()) return
             runOnUiThread {
                 if (enabled) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -763,6 +810,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun setThemeMode(isLight: Boolean) {
+            if (!isTrustedCaller()) return
             runOnUiThread {
                 applySystemBarAppearance(isLight)
             }
@@ -770,6 +818,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun setThemeSurface(isLight: Boolean, bgHex: String) {
+            if (!isTrustedCaller()) return
             val parsed = runCatching { Color.parseColor(bgHex.trim()) }.getOrNull()
             runOnUiThread {
                 applySystemBarAppearance(isLight, parsed)
@@ -778,6 +827,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun notifyAppReady() {
+            if (!isTrustedCaller()) return
             appReady = true
             runOnUiThread {
                 pushSafeAreaCssInsets()
@@ -786,6 +836,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun haptic(kind: String) {
+            if (!isTrustedCaller()) return
             val code = resolveHapticConstant(kind)
             runOnUiThread {
                 if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
@@ -796,6 +847,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun saveExportFile(filename: String, mimeType: String, base64Data: String) {
+            if (!isTrustedCaller()) return
             val safeName = filename.ifBlank { "msync-backup.tachibk" }
             val safeMime = mimeType.ifBlank { "application/octet-stream" }
             val decoded = runCatching { Base64.getDecoder().decode(base64Data) }.getOrNull() ?: return
@@ -814,6 +866,10 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun openCloudflareSolver(reqId: String, targetUrl: String) {
+            if (!isTrustedCaller()) {
+                resolveCloudflareSolver(reqId, false, "Blocked untrusted WebView origin")
+                return
+            }
             val clean = targetUrl.trim()
             if (!clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("http://", ignoreCase = true)) {
                 resolveCloudflareSolver(reqId, false, "Only http/https URLs are supported")
@@ -827,6 +883,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun configureBackgroundSync(configJson: String) {
+            if (!isTrustedCaller()) return
             runCatching {
                 SyncBackgroundWorker.configure(this@MainActivity, configJson)
             }
@@ -834,6 +891,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun consumeRotatedBackgroundTokens(): String {
+            if (!isTrustedCaller()) return ""
             return runCatching {
                 SyncBackgroundWorker.consumeRotatedTokensJson(this@MainActivity)
             }.getOrDefault("")
@@ -841,11 +899,25 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun isBiometricAvailable(): Boolean {
+            if (!isTrustedCaller()) return false
             return checkBiometricAvailable()
         }
 
         @JavascriptInterface
         fun authenticateBiometric(reqId: String, title: String, subtitle: String) {
+            if (!isTrustedCaller()) {
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing && ::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "window.__MSYNC_ANDROID_BIOMETRIC_RESOLVE__ && window.__MSYNC_ANDROID_BIOMETRIC_RESOLVE__(${
+                                JSONObject.quote(reqId)
+                            }, false, ${JSONObject.quote("Blocked untrusted WebView origin")});",
+                            null,
+                        )
+                    }
+                }
+                return
+            }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 showBiometricPrompt(
@@ -858,6 +930,7 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun openExternalUrl(url: String) {
+            if (!isTrustedCaller()) return
             runOnUiThread {
                 openExternalUri(url)
             }
@@ -865,11 +938,13 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun getAppIcon(): String {
+            if (!isTrustedCaller()) return ""
             return AppIconManager.currentPresetId(this@MainActivity)
         }
 
         @JavascriptInterface
         fun setAppIcon(presetId: String): Boolean {
+            if (!isTrustedCaller()) return false
             return AppIconManager.applyPresetId(this@MainActivity, presetId)
         }
     }

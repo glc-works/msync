@@ -54,6 +54,8 @@ export function buildWebPages(outDir = DIST_DIR, { usageStatsWebsiteId = "" } = 
     `/*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob: https://static.cloudflareinsights.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://account.glcode.id
 
 /sw.js
   Cache-Control: no-cache
@@ -64,7 +66,7 @@ export function buildWebPages(outDir = DIST_DIR, { usageStatsWebsiteId = "" } = 
 
 /wasm/*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=3600, must-revalidate
 `,
     "utf8",
   );

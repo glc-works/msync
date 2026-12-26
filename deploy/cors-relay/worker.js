@@ -22,19 +22,27 @@ const FORWARDABLE_TARGET_HEADERS = new Set([
   "x-requested-with",
 ]);
 const MAX_REDIRECTS = 5;
+const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_RESPONSE_BODY_BYTES = 25 * 1024 * 1024;
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://app.komikumo.com",
+  "https://msync-app.glcode.id",
+  "http://localhost:8080",
+  "http://127.0.0.1:8080",
+];
 
 function corsHeaders(request, env) {
-  const origin = request.headers.get("Origin") || "*";
-  const allowList = String(env?.ALLOWED_ORIGINS || "")
+  const origin = request.headers.get("Origin") || "";
+  const configured = String(env?.ALLOWED_ORIGINS || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const allowOrigin =
-    allowList.length === 0
-      ? "*"
-      : allowList.includes(origin)
-        ? origin
-        : allowList[0];
+  const allowList = configured.length > 0 ? configured : DEFAULT_ALLOWED_ORIGINS;
+  const allowOrigin = allowList.includes("*")
+    ? "*"
+    : allowList.includes(origin)
+      ? origin
+      : allowList[0];
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
@@ -212,6 +220,12 @@ export default {
     let bodyBuf = null;
     if (request.method === "POST") {
       bodyBuf = await request.arrayBuffer();
+      if (bodyBuf.byteLength > MAX_REQUEST_BODY_BYTES) {
+        return new Response(JSON.stringify({ ok: false, error: "Request payload exceeds limit" }), {
+          status: 413,
+          headers: { ...cors, "Content-Type": "application/json" },
+        });
+      }
     }
 
     // Manually follow redirects so every hop is re-checked by the SSRF guard
@@ -240,8 +254,16 @@ export default {
       break;
     }
 
+    const declaredLen = Number(upstreamRes.headers.get("content-length") || 0);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_RESPONSE_BODY_BYTES) {
+      return new Response(JSON.stringify({ ok: false, error: "Upstream response exceeds size limit" }), {
+        status: 502,
+        headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
+
     const outHeaders = new Headers(cors);
-    for (const h of ["content-type", "cache-control", "etag", "last-modified"]) {
+    for (const h of ["content-type", "cache-control", "etag", "last-modified", "retry-after"]) {
       const val = upstreamRes.headers.get(h);
       if (val) outHeaders.set(h, val);
     }

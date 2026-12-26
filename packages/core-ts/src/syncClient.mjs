@@ -2,6 +2,9 @@
 // bad file can't fail that peer's sync forever. The peer's next snapshot still carries the skipped changes.
 export const FAILED_FILE_GRACE_MS = 24 * 60 * 60 * 1000;
 export const FAILED_FILE_MIN_ATTEMPTS = 5;
+export const DEFAULT_STALE_DEVICE_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+const MAX_S3_LIST_PAGES = 50;
+const GL_DRIVE_BATCH_DELETE_LIMIT = 100;
 
 class UnreadableSyncFileError extends Error {}
 
@@ -345,14 +348,60 @@ export class MsyncSyncClient {
       : `${cleanApi}/${endpoint}`;
   }
 
-  async _fetchWithRetry(url, init) {
-    const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
+  async _deleteGlDriveFilesBestEffort(glDriveApiUrl, glAuthHeader, relPaths) {
+    const uniquePaths = Array.from(new Set((relPaths || []).filter(Boolean)));
+    if (uniquePaths.length === 0) return;
+
+    if (uniquePaths.length > 1) {
+      const batchUrl = `${String(glDriveApiUrl || "").replace(/\/+$/, "")}/batch-delete`;
+      let fallbackToSingle = false;
+      for (let i = 0; i < uniquePaths.length; i += GL_DRIVE_BATCH_DELETE_LIMIT) {
+        const chunk = uniquePaths.slice(i, i + GL_DRIVE_BATCH_DELETE_LIMIT);
+        try {
+          const res = await this._fetchWithRetry(batchUrl, {
+            method: "POST",
+            headers: {
+              Authorization: glAuthHeader,
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ paths: chunk }),
+          });
+          if (res.status === 404 || res.status === 405) {
+            fallbackToSingle = true;
+            break;
+          }
+          if (!res.ok) {
+            fallbackToSingle = true;
+            break;
+          }
+        } catch {
+          fallbackToSingle = true;
+          break;
+        }
+      }
+      if (!fallbackToSingle) return;
+    }
+
+    await Promise.all(
+      uniquePaths.map((rel) =>
+        this._deleteWebdavFileBestEffort(
+          this._buildGlDriveEndpointUrl(glDriveApiUrl, "file", rel),
+          glAuthHeader,
+        ),
+      ),
+    );
+  }
+
+  async _fetchWithRetry(url, initOrBuilder) {
+    const transientStatuses = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
     const retryDelaysMs = Array.isArray(this.propfindRetryDelaysMs)
       ? this.propfindRetryDelaysMs
       : [300, 900];
     let res = null;
     for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
       try {
+        const init = typeof initOrBuilder === "function" ? initOrBuilder() : initOrBuilder;
         res = await this.httpFetch(url, init);
         if (attempt < retryDelaysMs.length && transientStatuses.has(res.status)) {
           const retryAfterSec = Number.parseInt(res.headers?.get?.("Retry-After") || "", 10);
@@ -476,24 +525,37 @@ export class MsyncSyncClient {
 
     // Best-effort cleanup of replaced snapshot & superseded op files so Drive storage stays lean.
     const toDelete = [];
+    const seenDelete = new Set();
+    const queueDelete = (rel) => {
+      const clean = String(rel || "").replace(/^\/+/, "");
+      if (!clean || clean === snapshotFile || clean === "head.json" || seenDelete.has(clean)) return;
+      seenDelete.add(clean);
+      toDelete.push(clean);
+    };
     if (previousSnapshotFile && previousSnapshotFile !== snapshotFile) {
-      toDelete.push(previousSnapshotFile);
+      queueDelete(previousSnapshotFile);
     }
     for (const entry of obsoleteOpFiles || []) {
       const rel = typeof entry === "string" ? entry : entry?.file;
-      if (rel) toDelete.push(rel);
+      if (rel) queueDelete(rel);
     }
     if (toDelete.length > 0) {
-      await Promise.all(
-        toDelete.map((rel) =>
-          this._deleteWebdavFileBestEffort(
-            useGlDriveApi
-              ? this._buildGlDriveEndpointUrl(glDriveApiUrl, "file", `${relDeviceDir}/${rel}`)
-              : this.buildSnapshotUrl(baseUrl, devicesPrefix, deviceId, rel),
-            useGlDriveApi ? glAuthHeader : authHeader,
+      if (useGlDriveApi) {
+        await this._deleteGlDriveFilesBestEffort(
+          glDriveApiUrl,
+          glAuthHeader,
+          toDelete.map((rel) => `${relDeviceDir}/${rel}`),
+        );
+      } else {
+        await Promise.all(
+          toDelete.map((rel) =>
+            this._deleteWebdavFileBestEffort(
+              this.buildSnapshotUrl(baseUrl, devicesPrefix, deviceId, rel),
+              authHeader,
+            ),
           ),
-        ),
-      );
+        );
+      }
     }
 
     return head;
@@ -724,20 +786,40 @@ export class MsyncSyncClient {
     const peerHeadEntries = (
       await Promise.all(
         Array.from(peerIds).map(async (peerId) => {
+          const prevKnown = knownPeerHeads?.[peerId];
           const headUrl = useGlDriveApi
             ? this._buildGlDriveEndpointUrl(glDriveApiUrl, "file", `${cleanPrefix}/${peerId}/head.json`)
             : this.buildDeviceHeadUrl(cleanBase, devicesPrefix, peerId);
-          const headRes = await this.httpFetch(headUrl, {
-            method: "GET",
-            headers: useGlDriveApi
-              ? { Authorization: glAuthHeader }
-              : authHeader
-                ? { Authorization: authHeader }
-                : {},
-          });
+          const headers = useGlDriveApi
+            ? { Authorization: glAuthHeader }
+            : authHeader
+              ? { Authorization: authHeader }
+              : {};
+          if (useGlDriveApi && prevKnown?.headEtag && !prevKnown.failedFiles?.length) {
+            headers["If-None-Match"] = prevKnown.headEtag;
+          }
+          const headRes = useGlDriveApi
+            ? await this._fetchWithRetry(headUrl, { method: "GET", headers })
+            : await this.httpFetch(headUrl, { method: "GET", headers });
+          if (headRes.status === 304 && prevKnown) {
+            const responseEtag = headRes.headers?.get?.("ETag") || headRes.headers?.get?.("etag") || prevKnown.headEtag;
+            return {
+              peerId,
+              notModified: true,
+              headEtag: responseEtag || null,
+              head: {
+                deviceId: peerId,
+                deviceName: prevKnown.deviceName || peerId,
+                headSeq: Number(prevKnown.headSeq) || 0,
+                snapshotSeq: Number(prevKnown.snapshotSeq) || 0,
+                updatedAt: Number(prevKnown.updatedAt) || 0,
+              },
+            };
+          }
           if (!headRes.ok) return null;
           const head = await headRes.json();
-          return { peerId, head };
+          const headEtag = headRes.headers?.get?.("ETag") || headRes.headers?.get?.("etag") || null;
+          return { peerId, head, headEtag, notModified: false };
         }),
       )
     ).filter(Boolean);
@@ -753,11 +835,18 @@ export class MsyncSyncClient {
     const incompletePeers = [];
     let latestWebProviderConfig = null;
 
-    for (const { peerId, head } of peerHeadEntries) {
+    for (const { peerId, head, headEtag, notModified } of peerHeadEntries) {
       const headSeq = Number(head.headSeq) || 0;
       const snapshotSeq = Number(head.snapshotSeq) || 0;
       const updatedAt = Number(head.updatedAt) || 0;
-      peerHeads[peerId] = { headSeq, snapshotSeq, updatedAt };
+      const deviceName = head.deviceName || peerId;
+      peerHeads[peerId] = {
+        headSeq,
+        snapshotSeq,
+        updatedAt,
+        deviceName,
+        ...(headEtag ? { headEtag } : {}),
+      };
       if (
         head.webProviderConfig &&
         typeof head.webProviderConfig === "object" &&
@@ -769,14 +858,14 @@ export class MsyncSyncClient {
       }
 
       const prevKnown = knownPeerHeads?.[peerId];
-      const deviceName = head.deviceName || peerId;
       const unchanged = Boolean(
-        prevKnown &&
-          headSeq <= (Number(prevKnown.headSeq) || 0) &&
-          updatedAt <= (Number(prevKnown.updatedAt) || 0),
+        notModified ||
+          (prevKnown &&
+            headSeq <= (Number(prevKnown.headSeq) || 0) &&
+            updatedAt <= (Number(prevKnown.updatedAt) || 0)),
       );
-      if (unchanged && !prevKnown.failedFiles?.length) {
-        peersSynced.push({ deviceId: peerId, deviceName, headSeq, unchanged });
+      if (unchanged && !prevKnown?.failedFiles?.length) {
+        peersSynced.push({ deviceId: peerId, deviceName, headSeq, unchanged: true });
         continue;
       }
 
@@ -890,15 +979,14 @@ export class MsyncSyncClient {
   }) {
     const { bodyBytes, wireBase64, snapshotFile } = await this._encodeSnapshotPayload(ops, headSeq, e2eOptions);
     const snapshotUrl = new URL(this.buildSnapshotUrl(baseUrl, devicesPrefix, deviceId, snapshotFile));
-    const snapHeaders = this._signS3("PUT", snapshotUrl, region, accessKey, secretKey, wireBase64);
-    const snapRes = await this.httpFetch(snapshotUrl.toString(), {
+    const snapRes = await this._fetchWithRetry(snapshotUrl.toString(), () => ({
       method: "PUT",
       headers: {
-        ...snapHeaders,
+        ...this._signS3("PUT", snapshotUrl, region, accessKey, secretKey, wireBase64),
         "Content-Type": "application/octet-stream",
       },
       body: bodyBytes,
-    });
+    }));
     if (!snapRes.ok) {
       throw new Error(`S3 snapshot upload failed: HTTP ${snapRes.status}`);
     }
@@ -916,34 +1004,34 @@ export class MsyncSyncClient {
     };
     const headJson = JSON.stringify(head);
     const headBytes = new TextEncoder().encode(headJson);
+    const headBytesBase64 = uint8ArrayToBase64(headBytes);
     const headUrl = new URL(this.buildDeviceHeadUrl(baseUrl, devicesPrefix, deviceId));
-    const headHeaders = this._signS3(
-      "PUT",
-      headUrl,
-      region,
-      accessKey,
-      secretKey,
-      uint8ArrayToBase64(headBytes),
-    );
-    const headRes = await this.httpFetch(headUrl.toString(), {
+    const headRes = await this._fetchWithRetry(headUrl.toString(), () => ({
       method: "PUT",
       headers: {
-        ...headHeaders,
+        ...this._signS3("PUT", headUrl, region, accessKey, secretKey, headBytesBase64),
         "Content-Type": "application/json",
       },
       body: headBytes,
-    });
+    }));
     if (!headRes.ok) {
       throw new Error(`S3 head.json upload failed: HTTP ${headRes.status}`);
     }
 
     const toDelete = [];
+    const seenDelete = new Set();
+    const queueDelete = (rel) => {
+      const clean = String(rel || "").replace(/^\/+/, "");
+      if (!clean || clean === snapshotFile || clean === "head.json" || seenDelete.has(clean)) return;
+      seenDelete.add(clean);
+      toDelete.push(clean);
+    };
     if (previousSnapshotFile && previousSnapshotFile !== snapshotFile) {
-      toDelete.push(previousSnapshotFile);
+      queueDelete(previousSnapshotFile);
     }
     for (const entry of obsoleteOpFiles || []) {
       const rel = typeof entry === "string" ? entry : entry?.file;
-      if (rel) toDelete.push(rel);
+      if (rel) queueDelete(rel);
     }
     if (toDelete.length > 0) {
       await Promise.all(
@@ -988,15 +1076,14 @@ export class MsyncSyncClient {
     );
     const relPath = `ops/${fileName}`;
     const opUrl = new URL(this.buildSnapshotUrl(baseUrl, devicesPrefix, deviceId, relPath));
-    const opHeaders = this._signS3("PUT", opUrl, region, accessKey, secretKey, wireBase64);
-    const opRes = await this.httpFetch(opUrl.toString(), {
+    const opRes = await this._fetchWithRetry(opUrl.toString(), () => ({
       method: "PUT",
       headers: {
-        ...opHeaders,
+        ...this._signS3("PUT", opUrl, region, accessKey, secretKey, wireBase64),
         "Content-Type": "application/octet-stream",
       },
       body: bodyBytes,
-    });
+    }));
     if (!opRes.ok) {
       throw new Error(`S3 delta op upload failed: HTTP ${opRes.status}`);
     }
@@ -1022,23 +1109,16 @@ export class MsyncSyncClient {
       ...(webProviderConfig ? { webProviderConfig } : {}),
     };
     const headBytes = new TextEncoder().encode(JSON.stringify(head));
+    const headBytesBase64 = uint8ArrayToBase64(headBytes);
     const headUrl = new URL(this.buildDeviceHeadUrl(baseUrl, devicesPrefix, deviceId));
-    const headHeaders = this._signS3(
-      "PUT",
-      headUrl,
-      region,
-      accessKey,
-      secretKey,
-      uint8ArrayToBase64(headBytes),
-    );
-    const headRes = await this.httpFetch(headUrl.toString(), {
+    const headRes = await this._fetchWithRetry(headUrl.toString(), () => ({
       method: "PUT",
       headers: {
-        ...headHeaders,
+        ...this._signS3("PUT", headUrl, region, accessKey, secretKey, headBytesBase64),
         "Content-Type": "application/json",
       },
       body: headBytes,
-    });
+    }));
     if (!headRes.ok) {
       throw new Error(`S3 head.json upload failed: HTTP ${headRes.status}`);
     }
@@ -1046,9 +1126,9 @@ export class MsyncSyncClient {
   }
 
   /**
-   * Discovers peer devices via S3 ListObjectsV2, checks peer head.json concurrently, downloads ONLY
-   * unseen delta opFiles (or snapshot if peer compacted past lastSeenSeq), auto-decrypts `.mse2`/`.mse1`,
-   * and merges via `msync-core`.
+   * Discovers peer devices via S3 ListObjectsV2 (with ContinuationToken pagination & transient retries),
+   * checks peer head.json concurrently, downloads ONLY unseen delta opFiles (or snapshot if peer compacted
+   * past lastSeenSeq), auto-decrypts `.mse2`/`.mse1`, and merges via `msync-core`.
    */
   async pullAndMergeS3Peers({
     baseUrl,
@@ -1077,67 +1157,79 @@ export class MsyncSyncClient {
       objectPrefix = `${devicesPrefix.replace(/^\/+|\/+$/g, "")}/`;
     }
 
-    const queryPairs = [
-      ["list-type", "2"],
-      ["prefix", objectPrefix],
-    ];
-    const canonicalQuery = queryPairs
-      .map(([k, v]) => `${encodeS3Component(k)}=${encodeS3Component(v)}`)
-      .sort()
-      .join("&");
-    const listHeaders = this._signS3("GET", bucketRootUrl, region, accessKey, secretKey, "", canonicalQuery);
-    const listRes = await this.httpFetch(`${bucketRootUrl.toString()}?${canonicalQuery}`, {
-      method: "GET",
-      headers: listHeaders,
-    });
-    if (listRes.status === 404) {
-      return {
-        state: initialState,
-        peersSynced: [],
-        peerHeads: {},
-        changedPeers: 0,
-        totalApplied: 0,
-        skippedStale: 0,
-        skippedTombstoned: 0,
-        ops: [],
-        incompletePeers: [],
-        portableRepos: {},
-        portablePlugins: {},
-        extensionStores: {},
-        tracks: {},
-        webProviderConfig: null,
-      };
-    }
-    if (!listRes.ok) {
-      throw new Error(`S3 ListObjectsV2 failed: HTTP ${listRes.status}`);
-    }
-
-    const xml = await listRes.text();
-    const keysEnv = JSON.parse(this.bridge.parseS3ListObjectsKeys(xml));
-    if (!keysEnv.ok) throw new Error(keysEnv.error || "Failed to parse S3 ListObjectsV2 XML");
-
     const peerIds = new Set();
-    for (const key of keysEnv.data || []) {
-      const idx = key.indexOf(objectPrefix);
-      if (idx === -1) continue;
-      const rest = key.slice(idx + objectPrefix.length);
-      const slash = rest.indexOf("/");
-      if (slash <= 0) continue;
-      const peerId = rest.slice(0, slash);
-      if (peerId && peerId !== localDeviceId) {
-        peerIds.add(peerId);
+    let continuationToken = null;
+    const seenTokens = new Set();
+    for (let page = 0; page < MAX_S3_LIST_PAGES; page++) {
+      const queryPairs = [
+        ["list-type", "2"],
+        ["prefix", objectPrefix],
+      ];
+      if (continuationToken) {
+        queryPairs.push(["continuation-token", continuationToken]);
       }
+      const canonicalQuery = queryPairs
+        .map(([k, v]) => `${encodeS3Component(k)}=${encodeS3Component(v)}`)
+        .sort()
+        .join("&");
+      const listRes = await this._fetchWithRetry(`${bucketRootUrl.toString()}?${canonicalQuery}`, () => ({
+        method: "GET",
+        headers: this._signS3("GET", bucketRootUrl, region, accessKey, secretKey, "", canonicalQuery),
+      }));
+      if (listRes.status === 404 && page === 0) {
+        return {
+          state: initialState,
+          peersSynced: [],
+          peerHeads: {},
+          changedPeers: 0,
+          totalApplied: 0,
+          skippedStale: 0,
+          skippedTombstoned: 0,
+          ops: [],
+          incompletePeers: [],
+          portableRepos: {},
+          portablePlugins: {},
+          extensionStores: {},
+          tracks: {},
+          webProviderConfig: null,
+        };
+      }
+      if (!listRes.ok) {
+        throw new Error(`S3 ListObjectsV2 failed: HTTP ${listRes.status}`);
+      }
+
+      const xml = await listRes.text();
+      const keysEnv = JSON.parse(this.bridge.parseS3ListObjectsKeys(xml));
+      if (!keysEnv.ok) throw new Error(keysEnv.error || "Failed to parse S3 ListObjectsV2 XML");
+
+      for (const key of keysEnv.data || []) {
+        const idx = key.indexOf(objectPrefix);
+        if (idx === -1) continue;
+        const rest = key.slice(idx + objectPrefix.length);
+        const slash = rest.indexOf("/");
+        if (slash <= 0) continue;
+        const peerId = rest.slice(0, slash);
+        if (peerId && peerId !== localDeviceId) {
+          peerIds.add(peerId);
+        }
+      }
+
+      const nextToken = parseS3ContinuationToken(xml);
+      if (!nextToken || seenTokens.has(nextToken)) {
+        break;
+      }
+      seenTokens.add(nextToken);
+      continuationToken = nextToken;
     }
 
     const peerHeadEntries = (
       await Promise.all(
         Array.from(peerIds).map(async (peerId) => {
           const headUrl = new URL(this.buildDeviceHeadUrl(cleanBase, devicesPrefix, peerId));
-          const headHeaders = this._signS3("GET", headUrl, region, accessKey, secretKey);
-          const headRes = await this.httpFetch(headUrl.toString(), {
+          const headRes = await this._fetchWithRetry(headUrl.toString(), () => ({
             method: "GET",
-            headers: headHeaders,
-          });
+            headers: this._signS3("GET", headUrl, region, accessKey, secretKey),
+          }));
           if (!headRes.ok) return null;
           const head = await headRes.json();
           return { peerId, head };
@@ -1160,7 +1252,8 @@ export class MsyncSyncClient {
       const headSeq = Number(head.headSeq) || 0;
       const snapshotSeq = Number(head.snapshotSeq) || 0;
       const updatedAt = Number(head.updatedAt) || 0;
-      peerHeads[peerId] = { headSeq, snapshotSeq, updatedAt };
+      const deviceName = head.deviceName || peerId;
+      peerHeads[peerId] = { headSeq, snapshotSeq, updatedAt, deviceName };
       if (
         head.webProviderConfig &&
         typeof head.webProviderConfig === "object" &&
@@ -1172,7 +1265,6 @@ export class MsyncSyncClient {
       }
 
       const prevKnown = knownPeerHeads?.[peerId];
-      const deviceName = head.deviceName || peerId;
       const unchanged = Boolean(
         prevKnown &&
           headSeq <= (Number(prevKnown.headSeq) || 0) &&
@@ -1191,10 +1283,10 @@ export class MsyncSyncClient {
         nowMs,
         fetchFile: (fileName) => {
           const fileUrl = new URL(this.buildSnapshotUrl(cleanBase, devicesPrefix, peerId, fileName));
-          return this.httpFetch(fileUrl.toString(), {
+          return this._fetchWithRetry(fileUrl.toString(), () => ({
             method: "GET",
             headers: this._signS3("GET", fileUrl, region, accessKey, secretKey),
-          });
+          }));
         },
       });
       for (const op of ops) collectedOps.push(op);
@@ -1400,6 +1492,60 @@ async function gunzipUtf8(bytes) {
   } catch {
     return null;
   }
+}
+
+function unescapeXmlEntities(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)));
+}
+
+/**
+ * Extracts `<NextContinuationToken>` from an S3 ListObjectsV2 XML response when `<IsTruncated>true</IsTruncated>`.
+ */
+export function parseS3ContinuationToken(xml) {
+  const text = String(xml || "");
+  if (!/<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(text)) {
+    return null;
+  }
+  const match = text.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/i);
+  if (!match) return null;
+  const token = unescapeXmlEntities(match[1].trim());
+  return token || null;
+}
+
+/**
+ * Identifies remote peer devices whose last `updatedAt` timestamp exceeds `maxAgeMs` (default 90 days),
+ * always excluding `localDeviceId` so the active device is never flagged for garbage collection.
+ */
+export function findStalePeerDevices({
+  peerHeads = {},
+  localDeviceId = "",
+  maxAgeMs = DEFAULT_STALE_DEVICE_AGE_MS,
+  nowMs = Date.now(),
+} = {}) {
+  const thresholdMs = Math.max(0, Number(maxAgeMs) || DEFAULT_STALE_DEVICE_AGE_MS);
+  const stale = [];
+  for (const [deviceId, head] of Object.entries(peerHeads || {})) {
+    if (!deviceId || deviceId === localDeviceId) continue;
+    const updatedAt = Number(head?.updatedAt ?? head?.updatedAtMs ?? 0);
+    if (!Number.isFinite(updatedAt) || updatedAt <= 0) continue;
+    const ageMs = nowMs - updatedAt;
+    if (ageMs > thresholdMs) {
+      stale.push({
+        deviceId,
+        deviceName: String(head?.deviceName || deviceId),
+        updatedAt,
+        ageMs,
+      });
+    }
+  }
+  return stale.sort((a, b) => a.updatedAt - b.updatedAt);
 }
 
 function encodeS3Component(str) {

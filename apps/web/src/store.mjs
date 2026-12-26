@@ -111,8 +111,12 @@ function progressKey(profileId) {
   return `msync.v1.profile.${profileId}.progress`;
 }
 
+function syncOpSigsKey(profileId) {
+  return `msync.v1.profile.${profileId}.syncOpSigs`;
+}
+
 /**
- * Hydrates a profile's `library` and `progress` from IndexedDB into the synchronous
+ * Hydrates a profile's `library`, `progress`, and `syncOpSigs` from IndexedDB into the synchronous
  * write-through cache, transparently migrating any legacy `localStorage` data on first run.
  */
 export async function hydrateProfileDataFromIdb(profileId, { force = false } = {}) {
@@ -122,10 +126,12 @@ export async function hydrateProfileDataFromIdb(profileId, { force = false } = {
   }
   const libK = libraryKey(pid);
   const progK = progressKey(pid);
+  const sigsK = syncOpSigsKey(pid);
   try {
-    const [idbLib, idbProg] = await Promise.all([
+    const [idbLib, idbProg, idbSigs] = await Promise.all([
       getProfileDataRecord(libK).catch(() => null),
       getProfileDataRecord(progK).catch(() => null),
+      getProfileDataRecord(sigsK).catch(() => null),
     ]);
 
     if (idbLib && Array.isArray(idbLib.value) && idbLib.value.length > 0) {
@@ -153,6 +159,21 @@ export async function hydrateProfileDataFromIdb(profileId, { force = false } = {
         }
       } else if (idbProgValid) {
         profileDataCache.set(progK, idbProg.value);
+      }
+    }
+
+    const idbSigsValid = idbSigs && idbSigs.value && typeof idbSigs.value === "object" && !Array.isArray(idbSigs.value);
+    if (idbSigsValid && Object.keys(idbSigs.value).length > 0) {
+      profileDataCache.set(sigsK, idbSigs.value);
+    } else {
+      const legacySigs = readJson(sigsK, null);
+      if (legacySigs && typeof legacySigs === "object" && !Array.isArray(legacySigs)) {
+        profileDataCache.set(sigsK, legacySigs);
+        if (Object.keys(legacySigs).length > 0) {
+          void putProfileDataRecord(sigsK, legacySigs).catch(() => {});
+        }
+      } else if (idbSigsValid) {
+        profileDataCache.set(sigsK, idbSigs.value);
       }
     }
 
@@ -356,15 +377,22 @@ export function saveProfilePeerHeads(profileId, heads) {
 }
 
 export function loadProfileSyncOpSignatures(profileId) {
-  const val = readJson(`msync.v1.profile.${profileId}.syncOpSigs`, {});
-  return val && typeof val === "object" && !Array.isArray(val) ? val : {};
+  const key = syncOpSigsKey(profileId);
+  if (profileDataCache.has(key)) {
+    const cached = profileDataCache.get(key);
+    return cached && typeof cached === "object" && !Array.isArray(cached) ? { ...cached } : {};
+  }
+  const val = readJson(key, {});
+  const safe = val && typeof val === "object" && !Array.isArray(val) ? val : {};
+  profileDataCache.set(key, safe);
+  return { ...safe };
 }
 
 export function saveProfileSyncOpSignatures(profileId, sigs) {
-  writeJson(
-    `msync.v1.profile.${profileId}.syncOpSigs`,
-    sigs && typeof sigs === "object" && !Array.isArray(sigs) ? sigs : {},
-  );
+  const key = syncOpSigsKey(profileId);
+  const safe = sigs && typeof sigs === "object" && !Array.isArray(sigs) ? { ...sigs } : {};
+  profileDataCache.set(key, safe);
+  scheduleLargePersist(key, safe, Object.keys(safe).length);
 }
 
 export function loadProviderConfig() {

@@ -1182,6 +1182,19 @@ export function createSyncManager(ctx) {
     setAutoSyncPhase(incomplete ? "error" : "synced", cfg, incomplete);
   }
 
+  function compactOpSignatureHash(serialized) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < serialized.length; i += 1) {
+      const ch = serialized.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= ch + (i & 0xff);
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    return `v2:${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}:${serialized.length}`;
+  }
+
   function buildCanonicalOpKeyAndSig(op) {
     const type = String(op?.type || "");
     const mKey = op?.manga ? `${Number(op.manga.source) || 0}|${String(op.manga.url || "")}` : "";
@@ -1211,7 +1224,7 @@ export function createSyncManager(ctx) {
       delete normalized.timestamp;
       delete normalized.favoriteAtMs;
     }
-    return { key, sig: JSON.stringify(normalized) };
+    return { key, sig: compactOpSignatureHash(JSON.stringify(normalized)) };
   }
 
   async function pushSyncSnapshot({ silent = false, forceSnapshot = false } = {}) {

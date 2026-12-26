@@ -331,14 +331,32 @@ function invokeAndroidNativeFetch(req) {
   });
 }
 
-function decodeNativeFetchResponse(resp) {
+export function decodeNativeFetchResponse(resp) {
   const rawBytes = base64ToBytes(resp.bodyBase64 || "");
-  const text = new TextDecoder().decode(rawBytes);
+  const headers = new Headers();
+  if (resp.headers && typeof resp.headers === "object") {
+    for (const [k, v] of Object.entries(resp.headers)) {
+      if (v != null && String(v).trim() !== "") {
+        headers.set(k, String(v));
+      }
+    }
+  }
+  if (resp.contentType && !headers.has("content-type")) {
+    headers.set("content-type", resp.contentType);
+  }
+  let decodedText = null;
+  const getText = () => {
+    if (decodedText === null) {
+      decodedText = new TextDecoder().decode(rawBytes);
+    }
+    return decodedText;
+  };
   return {
     ok: resp.status >= 200 && resp.status < 300,
     status: resp.status,
-    text: async () => text,
-    json: async () => JSON.parse(text),
+    headers,
+    text: async () => getText(),
+    json: async () => JSON.parse(getText()),
     arrayBuffer: async () =>
       rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength),
     blob: async () => new Blob([rawBytes], { type: resp.contentType || "application/octet-stream" }),

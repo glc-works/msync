@@ -1272,26 +1272,29 @@ const apkExt = createApkExtensionsManager(appCtx);
 appCtx.apkExt = apkExt;
 const creators = createCreatorsManager(appCtx);
 appCtx.creators = creators;
-const downloads = createDownloadManager({
-  ...appCtx,
-  activeProfileAllowsNsfw: () => plugins.activeProfileAllowsNsfw(),
-  loadReaderChapter: (...args) => reader.loadReaderChapter(...args),
-  revokeReaderUrls: (...args) => reader.revokeReaderUrls(...args),
-  renderOfflineCbzList: (...args) => reader.renderOfflineCbzShelf(...args),
-  onQueueUpdated: () => state.refreshDetailChapterDownloads?.(),
-});
-const social = createSocialManager({
-  ...appCtx,
-  switchView: (...args) => switchView(...args),
-  scheduleSyncPush: (...args) => sync.scheduleSyncPush?.(...args),
-  startGlcOAuthSignIn: (...args) => sync.startGlcOAuthSignIn(...args),
-});
+const downloads = createDownloadManager(
+  Object.assign(Object.create(appCtx), {
+    activeProfileAllowsNsfw: () => plugins.activeProfileAllowsNsfw(),
+    loadReaderChapter: (...args) => reader.loadReaderChapter(...args),
+    revokeReaderUrls: (...args) => reader.revokeReaderUrls(...args),
+    renderOfflineCbzList: (...args) => reader.renderOfflineCbzShelf(...args),
+    onQueueUpdated: () => state.refreshDetailChapterDownloads?.(),
+  }),
+);
+const social = createSocialManager(
+  Object.assign(Object.create(appCtx), {
+    switchView: (...args) => switchView(...args),
+    scheduleSyncPush: (...args) => sync.scheduleSyncPush?.(...args),
+    startGlcOAuthSignIn: (...args) => sync.startGlcOAuthSignIn(...args),
+  }),
+);
 const trackers = createTrackersManager(appCtx);
 const backups = createBackupManager(appCtx);
-const migration = createMigrationManager({
-  ...appCtx,
-  activeProfileAllowsNsfw: () => plugins.activeProfileAllowsNsfw(),
-});
+const migration = createMigrationManager(
+  Object.assign(Object.create(appCtx), {
+    activeProfileAllowsNsfw: () => plugins.activeProfileAllowsNsfw(),
+  }),
+);
 appCtx.reader = reader;
 appCtx.sync = sync;
 appCtx.plugins = plugins;
@@ -1305,10 +1308,11 @@ appCtx.unfollowCategoryList = (...args) => social.unfollowCategoryList(...args);
 appCtx.trackers = trackers;
 appCtx.backups = backups;
 appCtx.migration = migration;
-const sourceAssistant = createSourceAssistant({
-  ...appCtx,
-  activeProfileAllowsNsfw: () => plugins.activeProfileAllowsNsfw(),
-});
+const sourceAssistant = createSourceAssistant(
+  Object.assign(Object.create(appCtx), {
+    activeProfileAllowsNsfw: () => plugins.activeProfileAllowsNsfw(),
+  }),
+);
 appCtx.sourceAssistant = sourceAssistant;
 
 const {

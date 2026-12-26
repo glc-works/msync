@@ -8,9 +8,13 @@ const STORE_NAME = "chapters";
 const BACKUP_STORE_NAME = "backups";
 const PROFILE_DATA_STORE = "profileData";
 
+let cachedDbPromise = null;
+
 function openDb() {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
+      cachedDbPromise = null;
       reject(new Error("IndexedDB unavailable"));
       return;
     }
@@ -29,7 +33,47 @@ function openDb() {
         db.createObjectStore(PROFILE_DATA_STORE, { keyPath: "key" });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        cachedDbPromise = null;
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDbPromise = null;
+      reject(req.error);
+    };
+  });
+  return cachedDbPromise;
+}
+
+function listMetadataByProfileCursor(db, storeName, profileId) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readonly");
+    const idx = tx.objectStore(storeName).index("by_profile");
+    const range = typeof IDBKeyRange !== "undefined" ? IDBKeyRange.only(profileId) : profileId;
+    const items = [];
+    const req = idx.openCursor(range);
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        items.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+        resolve(items);
+        return;
+      }
+      const { bytes: _discardedBytes, ...meta } = cursor.value || {};
+      items.push(meta);
+      cursor.continue();
+    };
     req.onerror = () => reject(req.error);
   });
 }
@@ -58,18 +102,7 @@ export async function saveCbzForProfile(profileId, { title, fileName, pageCount,
 
 export async function listCbzForProfile(profileId) {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const idx = tx.objectStore(STORE_NAME).index("by_profile");
-    const req = idx.getAll(profileId);
-    req.onsuccess = () => {
-      const items = (req.result || [])
-        .map(({ bytes, ...meta }) => meta)
-        .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
-      resolve(items);
-    };
-    req.onerror = () => reject(req.error);
-  });
+  return listMetadataByProfileCursor(db, STORE_NAME, profileId);
 }
 
 export async function loadCbzRecord(id) {
@@ -116,18 +149,7 @@ export async function saveAutoBackupForProfile(profileId, { fileName, workCount,
 
 export async function listAutoBackupsForProfile(profileId) {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(BACKUP_STORE_NAME, "readonly");
-    const idx = tx.objectStore(BACKUP_STORE_NAME).index("by_profile");
-    const req = idx.getAll(profileId);
-    req.onsuccess = () => {
-      const items = (req.result || [])
-        .map(({ bytes, ...meta }) => meta)
-        .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
-      resolve(items);
-    };
-    req.onerror = () => reject(req.error);
-  });
+  return listMetadataByProfileCursor(db, BACKUP_STORE_NAME, profileId);
 }
 
 export async function loadAutoBackupRecord(id) {

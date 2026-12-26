@@ -1104,6 +1104,97 @@ test("MsyncSyncClient uses native GL Drive App REST API for pull/push and falls 
   assert.deepEqual(fallbackSeen, ["GET /api/drive/app/v1/list", "PROPFIND /apps/mihon-sync/devices/"]);
 });
 
+test("Wave 1A: js_sandbox verifies real SHA-256 and blocks computed constructor escapes", async () => {
+  const { SourcePluginClient } = await import("../src/sourcePluginClient.mjs");
+  const { validateJsSandboxBundle } = await import("../src/openFormats.mjs");
+  const crypto = await import("node:crypto");
+
+  const validBundle = {
+    kind: "js_sandbox",
+    baseUrl: "https://example.org",
+    manifest: {
+      pluginId: "demo-js",
+      name: "Demo JS",
+      allowedHosts: ["example.org"],
+    },
+    script: "function buildRequest(ctx) { return { url: ctx.baseUrl }; }",
+  };
+  const raw = JSON.stringify(validBundle);
+  const realHash = crypto.createHash("sha256").update(raw, "utf8").digest("hex");
+
+  const client = new SourcePluginClient({ bridge: {}, httpFetch: async () => new Response("") });
+  const verified = client.verifyPluginBundleJson(raw, realHash);
+  assert.equal(verified.sha256Hex, realHash);
+
+  assert.throws(
+    () => client.verifyPluginBundleJson(raw, "0".repeat(64)),
+    /SHA-256 mismatch/i,
+  );
+
+  assert.throws(
+    () =>
+      validateJsSandboxBundle({
+        ...validBundle,
+        script: 'function buildRequest() { return ""["con"+"structor"]; }',
+      }),
+    /disallowed dynamic property access/i,
+  );
+
+  assert.throws(
+    () =>
+      validateJsSandboxBundle({
+        ...validBundle,
+        script: "function buildRequest() { return String.fromCharCode(97); }",
+      }),
+    /disallowed dynamic property access/i,
+  );
+});
+
+test("Wave 1A: decodeNativeFetchResponse preserves Headers and decodes text lazily", async () => {
+  const { decodeNativeFetchResponse } = await import("../../../apps/web/src/modules/runtime.mjs");
+  const payloadBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const res = decodeNativeFetchResponse({
+    status: 429,
+    contentType: "image/png",
+    bodyBase64: Buffer.from(payloadBytes).toString("base64"),
+    headers: { "retry-after": "15", etag: '"abc123"' },
+  });
+  assert.equal(res.status, 429);
+  assert.equal(res.ok, false);
+  assert.equal(res.headers.get("retry-after"), "15");
+  assert.equal(res.headers.get("etag"), '"abc123"');
+  assert.equal(res.headers.get("content-type"), "image/png");
+  const buf = new Uint8Array(await res.arrayBuffer());
+  assert.deepEqual([...buf], [...payloadBytes]);
+});
+
+test("Wave 1A: saveProfileSyncOpSignatures survives localStorage QuotaExceededError cleanly", async () => {
+  const store = await import("../../../apps/web/src/store.mjs");
+  const origLocalStorage = globalThis.localStorage;
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: () => {
+      const err = new Error("QuotaExceededError");
+      err.name = "QuotaExceededError";
+      throw err;
+    },
+    removeItem: (k) => mem.delete(k),
+  };
+  try {
+    store.clearProfileDataMemoryCache("quota-sigs");
+    assert.doesNotThrow(() => {
+      store.saveProfileSyncOpSignatures("quota-sigs", {
+        "MANGA_FAVORITE|1|/a": "v2:12345678abcdef01:42",
+      });
+    });
+    const loaded = store.loadProfileSyncOpSignatures("quota-sigs");
+    assert.equal(loaded["MANGA_FAVORITE|1|/a"], "v2:12345678abcdef01:42");
+  } finally {
+    globalThis.localStorage = origLocalStorage;
+  }
+});
+
 
 
 
