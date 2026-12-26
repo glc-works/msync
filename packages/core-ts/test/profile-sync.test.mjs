@@ -4,6 +4,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { ProfileSessionController } from "../src/profileSession.mjs";
+import { MsyncSyncClient } from "../src/syncClient.mjs";
 import { createSyncManager } from "../../../apps/web/src/modules/syncManager.mjs";
 import {
   clearProfileDataMemoryCache,
@@ -84,7 +85,7 @@ function createServer() {
 }
 
 /** One install of the app: its own storage, profiles and sync manager. */
-function createDevice(server, deviceId) {
+function createDevice(server, deviceId, { withVault = true } = {}) {
   const storage = memoryStorage();
   const els = new Map();
   const toasts = [];
@@ -114,16 +115,18 @@ function createDevice(server, deviceId) {
   });
   state.session = new ProfileSessionController(bridge, null, undefined, () => device.sync.flushPendingAutoPush());
   saveProfileSyncConfig("default", MAIN_CONNECTION);
-  state.session.addProfile({
-    displayName: "Vault",
-    profileId: VAULT_ID,
-    pin: "2580",
-    allowNsfw: true,
-    isHidden: true,
-    flagSecure: true,
-    autoLockSeconds: 60,
-    e2eEncryptedSync: true,
-  });
+  if (withVault) {
+    state.session.addProfile({
+      displayName: "Vault",
+      profileId: VAULT_ID,
+      pin: "2580",
+      allowNsfw: true,
+      isHidden: true,
+      flagSecure: true,
+      autoLockSeconds: 60,
+      e2eEncryptedSync: true,
+    });
+  }
   device.openVault = () => {
     assert.ok(state.session.unlockByPin("2580"));
     device.sync.hydrateSyncForm();
@@ -243,4 +246,105 @@ test("a short-lived GL ID token is not offered to other profiles", () => {
     device.openVault();
     assert.equal(device.$("sync-link-main-wrap").hidden, hidden);
   }
+});
+
+test("a new device finds a vault with only its passphrase", async () => {
+  const server = createServer();
+  await seedVaultFromAnotherDevice(server);
+  const info = server.files.get(`${ROOT}/profiles/${VAULT_ID}/profile.json.mse2`);
+  assert.equal(new TextDecoder().decode(info.slice(0, 4)), "MSE2");
+  assert.ok(!Buffer.from(info).includes("Vault"));
+
+  const device = createDevice(server, "this-device", { withVault: false });
+  assert.deepEqual(await device.sync.findPrivateProfiles("wrong"), []);
+  const found = await device.sync.findPrivateProfiles("open sesame");
+  assert.deepEqual(found, [{ profileId: VAULT_ID, displayName: "Vault", isNsfwVault: true, isHidden: true }]);
+
+  device.sync.addFoundProfile(found[0], { pin: "1357", passphrase: "open sesame" });
+  assert.deepEqual(device.state.session.visibleProfiles.map((p) => p.profileId), ["default"]);
+  assert.ok(device.state.session.unlockByPin("1357"));
+  assert.equal((await device.sync.pullSyncPeers({ silent: true })).added, 1);
+  assert.equal(loadProfileLibrary(VAULT_ID)[0].canonicalTitle, "Vault Title");
+  assert.deepEqual(await device.sync.findPrivateProfiles("open sesame"), [], "it is already on this device");
+});
+
+test("a found vault is not added when its PIN is taken", async () => {
+  const server = createServer();
+  await seedVaultFromAnotherDevice(server);
+  const device = createDevice(server, "this-device", { withVault: false });
+  const [info] = await device.sync.findPrivateProfiles("open sesame");
+  device.state.session.addProfile({ displayName: "Other", profileId: "prof_other", pin: "1357" });
+  assert.throws(() => device.sync.addFoundProfile(info, { pin: "1357", passphrase: "open sesame" }));
+  assert.equal(loadProfileSyncConfig(VAULT_ID).baseUrl, "");
+});
+
+test("a vault uploaded before this feature becomes findable without library changes", async () => {
+  const server = createServer();
+  const device = await seedVaultFromAnotherDevice(server);
+  const infoUrl = `${ROOT}/profiles/${VAULT_ID}/profile.json.mse2`;
+  server.files.delete(infoUrl);
+  const restarted = createSyncManager({
+    state: device.state,
+    $: device.$,
+    showToast() {},
+    getActiveProfile: () => device.state.session.activeProfile,
+    getLibrary: () => loadProfileLibrary(VAULT_ID),
+  });
+  restarted.rememberE2eSecret("open sesame");
+  assert.equal((await restarted.pushSyncSnapshot({ silent: true })).unchanged, true);
+  assert.ok(server.files.has(infoUrl));
+});
+
+test("a vault that syncs unencrypted is never announced", async () => {
+  const server = createServer();
+  const device = createDevice(server, "this-device", { withVault: false });
+  device.state.session.addProfile({ displayName: "Plain", profileId: "prof_plain", e2eEncryptedSync: false });
+  device.state.session.switchToOpenProfile("prof_plain");
+  device.sync.hydrateSyncForm();
+  saveProfileLibrary("prof_plain", [VAULT_WORK]);
+  assert.equal((await device.sync.linkActiveProfileToMain()).ok, true);
+  assert.ok([...server.files.keys()].some((k) => k.includes("/profiles/prof_plain/")));
+  assert.ok(![...server.files.keys()].some((k) => k.endsWith("profile.json.mse2")));
+});
+
+const INFO = { profileId: VAULT_ID, displayName: "Vault", isNsfwVault: true, isHidden: false };
+
+test("profiles are found through GL Drive's API without asking WebDAV", async () => {
+  const files = new Map([[`profiles/prof_old/devices/a/head.json`, new Uint8Array()]]);
+  const httpFetch = async (url, { method, body }) => {
+    const { origin, pathname, searchParams } = new URL(url);
+    assert.equal(origin, "https://api.example", "WebDAV can be blocked by the browser");
+    const path = searchParams.get("path");
+    if (method === "PUT") files.set(path, body);
+    const directories = [...new Set([...files.keys()].map((k) => k.split("/")[1]))];
+    return {
+      ok: pathname === "/list" || files.has(path),
+      status: pathname === "/list" || files.has(path) ? 200 : 404,
+      json: async () => ({ exists: true, directories }),
+      arrayBuffer: async () => files.get(path).slice().buffer,
+    };
+  };
+  const client = new MsyncSyncClient({ bridge, httpFetch });
+  const connection = { baseUrl: ROOT, authHeader: "", glDriveApiUrl: "https://api.example", glDriveBearerToken: "gld_x" };
+  await client.publishProfileInfo(connection, "open sesame", INFO);
+  assert.deepEqual(await client.findProfiles(connection, "open sesame"), [INFO]);
+});
+
+test("profiles are found in S3", async () => {
+  const files = new Map();
+  const httpFetch = async (url, { method, body, headers }) => {
+    assert.ok(Object.keys(headers).some((h) => h.toLowerCase() === "authorization"));
+    const { pathname, searchParams } = new URL(url);
+    if (method === "PUT") files.set(pathname, body);
+    if (searchParams.has("list-type")) {
+      assert.equal(searchParams.get("prefix"), "msync/profiles/");
+      const keys = [...files.keys()].map((k) => `<Contents><Key>${k.replace("/bucket/", "")}</Key></Contents>`);
+      return { ok: true, status: 200, text: async () => `<ListBucketResult>${keys.join("")}</ListBucketResult>` };
+    }
+    return { ok: true, status: 200, arrayBuffer: async () => files.get(pathname).slice().buffer };
+  };
+  const client = new MsyncSyncClient({ bridge, httpFetch });
+  const connection = { baseUrl: "https://s3.example/bucket/msync", region: "auto", accessKey: "a", secretKey: "b" };
+  await client.publishProfileInfo(connection, "open sesame", INFO);
+  assert.deepEqual(await client.findProfiles(connection, "open sesame"), [INFO]);
 });

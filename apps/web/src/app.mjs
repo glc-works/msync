@@ -75,6 +75,7 @@ import {
 import { createLibraryView } from "./modules/libraryView.mjs";
 import { createHomeSearchView } from "./modules/homeSearchView.mjs";
 import { createWorkDetailView } from "./modules/workDetailView.mjs";
+import { createFindProfileModal } from "./modules/findProfileModal.mjs";
 import { createProfileVaultView } from "./modules/profileVaultView.mjs";
 import { createReaderManager } from "./modules/readerManager.mjs";
 import { createSyncManager } from "./modules/syncManager.mjs";
@@ -2262,6 +2263,8 @@ function bindEvents() {
     renderPinDots();
   });
   $("pin-submit")?.addEventListener("click", submitPinUnlock);
+
+  createFindProfileModal({ state, $, showToast, onActiveProfileChanged, sync });
 
   $("btn-open-create-profile")?.addEventListener("click", () => {
     $("create-profile-error").hidden = true;

@@ -254,6 +254,7 @@ export function createSyncManager(ctx) {
   const pendingPushProfiles = new Set();
   // Kept in memory only, so it has to be typed again after the app restarts.
   const e2eSecretByProfile = new Map();
+  const publishedInfoByProfile = new Map();
   let isApplyingRemoteSync = false;
   let lastPullAtMs = 0;
   const peerHeadsByProfile = new Map();
@@ -723,7 +724,10 @@ export function createSyncManager(ctx) {
   }
 
   function canLinkToMain(profileId) {
-    if (profileId === "default" || loadProfileSyncConfig(profileId).baseUrl) return false;
+    return profileId !== "default" && !loadProfileSyncConfig(profileId).baseUrl && canShareMainAccount();
+  }
+
+  function canShareMainAccount() {
     const main = loadProfileSyncConfig("default");
     if (!main.baseUrl || !(main.password || main.username)) return false;
     // Short-lived GL ID tokens are rotated by the profile that owns them, so only a device token can be shared.
@@ -746,6 +750,62 @@ export function createSyncManager(ctx) {
     const pulled = await pullSyncPeers();
     if (pulled?.ok) await pushSyncSnapshot({ silent: true });
     return pulled;
+  }
+
+  function buildConnection(cfg) {
+    return cfg.backend === "s3"
+      ? { baseUrl: cfg.baseUrl, region: cfg.s3Region || "auto", accessKey: cfg.username, secretKey: cfg.password }
+      : { baseUrl: cfg.baseUrl, authHeader: buildWebdavAuthHeader(cfg), ...buildGlDriveApiOptions(cfg) };
+  }
+
+  /** Lets the user's other devices find this profile. Sent once per session, so a lost file comes back. */
+  async function publishProfileInfo(client, profile, cfg, secret) {
+    if (profile.profileId === "default" || !secret) return;
+    const info = {
+      profileId: profile.profileId,
+      displayName: profile.displayName,
+      isNsfwVault: profile.nsfwPolicy === "ALLOW",
+      isHidden: Boolean(profile.isHidden),
+    };
+    const key = JSON.stringify([cfg.baseUrl, cfg.username, secret, info]);
+    if (publishedInfoByProfile.get(profile.profileId) === key) return;
+    try {
+      await client.publishProfileInfo(buildConnection(cfg), secret, info);
+      publishedInfoByProfile.set(profile.profileId, key);
+    } catch (err) {
+      // The library itself did sync. The next upload tries this again.
+      console.warn("Profile info upload failed", err);
+    }
+  }
+
+  /** Private profiles in Main's account that `passphrase` opens and this device doesn't have yet. */
+  async function findPrivateProfiles(passphrase) {
+    if (!canShareMainAccount()) throw new Error("Connect Main to cloud sync first.");
+    const client = new MsyncSyncClient({ bridge: state.bridge, httpFetch: getRuntimeHttpFetch() });
+    const found = await client.findProfiles(buildConnection(loadProfileSyncConfig("default")), passphrase);
+    return found.filter((info) => !state.session.registry.profiles.some((p) => p.profileId === info.profileId));
+  }
+
+  /** Adds a profile returned by `findPrivateProfiles`. It downloads once it is opened. */
+  function addFoundProfile({ profileId, displayName, isNsfwVault, isHidden }, { pin, passphrase }) {
+    // Two profiles with one PIN would leave the second impossible to open.
+    if (unwrapEnvelope(state.bridge.unlockProfileByPin(JSON.stringify({ registry: state.session.registry, pin }))).unlocked) {
+      throw new Error("Choose a different PIN.");
+    }
+    state.session.addProfile({
+      displayName,
+      profileId,
+      pin,
+      allowNsfw: isNsfwVault,
+      isHidden,
+      flagSecure: true,
+      autoLockSeconds: 60,
+      e2eEncryptedSync: true,
+    });
+    clearSyncedFileState(profileId);
+    e2eSecretByProfile.set(profileId, passphrase);
+    saveProfileSyncConfig(profileId, { ...loadProfileSyncConfig(profileId), linkedToMain: true });
+    saveProfileSyncConfig(profileId, loadProfileSyncConfig(profileId));
   }
 
   /** Main still uses the shared device token, so this only disconnects the profile and revokes nothing. */
@@ -1277,6 +1337,7 @@ export function createSyncManager(ctx) {
       const existingOpFiles = Array.isArray(activeCfg.opFiles) ? activeCfg.opFiles : [];
 
       if (!forceSnapshot && hasExistingSnapshot && changedOps.length === 0 && !hadRemovals) {
+        await publishProfileInfo(client, active, activeCfg, e2eSecret);
         setSyncFinishedPhase(active.profileId, activeCfg);
         if (!silent) showToast("Already up to date (0 changes to upload)");
         return { ok: true, unchanged: true };
@@ -1376,6 +1437,7 @@ export function createSyncManager(ctx) {
       activeCfg.lastSyncedAtMs = Date.now();
       saveProfileSyncConfig(active.profileId, activeCfg);
       saveProfileSyncOpSignatures(active.profileId, nextSigs);
+      await publishProfileInfo(client, active, activeCfg, e2eSecret);
       setSyncFinishedPhase(active.profileId, activeCfg);
       ctx.social?.scheduleLibraryCatalogContribution?.(2500);
       if (!silent) {
@@ -2244,6 +2306,8 @@ export function createSyncManager(ctx) {
   return {
     rememberE2eSecret,
     linkActiveProfileToMain,
+    findPrivateProfiles,
+    addFoundProfile,
     syncOpenedProfile,
     getGlcOAuthRedirectUri,
     updateGlcOAuthStatusUi,
