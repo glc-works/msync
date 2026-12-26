@@ -1538,11 +1538,8 @@ export function createSocialManager(ctx) {
     }, Math.max(250, Number(delayMs) || 2500));
   }
 
-  function renderCatalogContribBadge() {
-    const badge = $("account-catalog-contrib-badge");
-    if (badge) {
-      badge.textContent = isCatalogAutoContributeEnabled() ? "On" : "Off";
-    }
+  function renderCatalogContribSwitch() {
+    $("btn-toggle-catalog-contrib")?.setAttribute("aria-checked", String(isCatalogAutoContributeEnabled()));
   }
 
   /** Whether the catalog server may hear about this title without anyone asking for it. */
@@ -1728,11 +1725,11 @@ export function createSocialManager(ctx) {
   }
 
   function bindSocialEvents() {
-    renderCatalogContribBadge();
+    renderCatalogContribSwitch();
     $("btn-toggle-catalog-contrib")?.addEventListener("click", () => {
       const next = !isCatalogAutoContributeEnabled();
       const saved = setCatalogAutoContributeEnabled(next);
-      renderCatalogContribBadge();
+      renderCatalogContribSwitch();
       if (!saved) {
         showToast(
           next
@@ -1807,7 +1804,7 @@ export function createSocialManager(ctx) {
     syncCloudChapters,
     contributeLibraryToCatalog,
     scheduleLibraryCatalogContribution,
-    renderCatalogContribBadge,
+    renderCatalogContribSwitch,
     syncCategoriesToCloudLists,
     syncFollowedLists,
     unfollowCategoryList,

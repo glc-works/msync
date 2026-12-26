@@ -47,4 +47,5 @@ This repository is dual-licensed:
 - **Open Source (`AGPL-3.0-only`):** Licensed under the [GNU Affero General Public License v3.0](./LICENSE). You are free to use, study, modify, and self-host Komikumo, provided that any distributed or network-hosted modifications are also made available under the AGPL-3.0 license.
 - **Commercial License:** If you wish to use, embed, white-label, or host Komikumo in a proprietary/closed-source commercial product or service without the obligations of AGPL-3.0, please contact **GLC Works** (<https://glcode.id>) to obtain a separate commercial license.
 - **Third-Party Notices:** Files in `apps/android/app/src/full/java/` adapted from [Mihon](https://github.com/mihonapp/mihon) retain their original `Apache-2.0` copyright and license headers.
+- **Icons:** The Settings icons in `apps/web/index.html` are from [Lucide](https://lucide.dev), under the ISC and MIT licenses in [`LUCIDE-LICENSE.txt`](./apps/web/assets/icons/LUCIDE-LICENSE.txt).
 

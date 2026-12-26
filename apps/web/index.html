@@ -844,14 +844,12 @@
     </button>
   </nav>
 
-  <!-- Account & Sync Sheet (Apple Books-style — replaces cluttered More tab) -->
-  <div class="backdrop backdrop-sheet" id="modal-account" role="dialog" aria-modal="true" aria-labelledby="account-sheet-title">
+  <!-- Account & Settings: a full page above the current view -->
+  <div class="backdrop account-page" id="modal-account" role="dialog" aria-labelledby="account-sheet-title">
     <div class="modal account-modal stack">
-      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="account-header">
-        <button class="btn btn-ghost btn-sm" id="btn-account-back" type="button" hidden>← Account</button>
+        <button class="btn btn-ghost btn-sm" id="btn-account-back" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span id="account-back-label">Home</span></button>
         <h3 id="account-sheet-title" data-i18n="accountTitle">Account</h3>
-        <button class="icon-close-circle" id="btn-close-account" type="button" aria-label="Close Account">×</button>
       </div>
 
       <!-- Account Pane: Main Overview -->
@@ -868,187 +866,77 @@
           </div>
         </div>
 
-        <div class="account-group-label">SYNC &amp; PRIVACY</div>
         <div class="account-group">
           <button class="account-row" type="button" data-account-sub="sync">
-            <span class="account-row-icon">↻</span>
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9"/></svg></span>
             <span class="account-row-text" data-i18n="accountCloudSync">Cloud Sync</span>
             <span class="account-row-meta" id="account-sync-badge">Offline</span>
-            <span class="account-chev">›</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
           </button>
-          <button class="account-row" type="button" data-account-sub="vault">
-            <span class="account-row-icon">⚿</span>
-            <span class="account-row-text" data-i18n="accountProfiles">Profiles &amp; Privacy</span>
-            <span class="account-row-meta" id="account-profiles-badge">1</span>
-            <span class="account-chev">›</span>
-          </button>
-          <button class="account-row" type="button" id="btn-toggle-incognito">
-            <span class="account-row-icon">🕶</span>
-            <span class="account-row-text">Incognito Mode</span>
-            <span class="account-row-meta" id="account-incognito-badge">Off</span>
-          </button>
-          <button class="account-row" type="button" id="btn-toggle-usage-stats" hidden>
-            <span class="account-row-icon">◔</span>
-            <span class="account-row-text" data-i18n="accountUsageStats">Anonymous Usage Stats</span>
-            <span class="account-row-meta" id="account-usage-stats-badge">On</span>
-          </button>
-          <button class="account-row" type="button" id="btn-toggle-catalog-contrib">
-            <span class="account-row-icon">✦</span>
-            <span class="account-row-text">Smart Library Normalization</span>
-            <span class="account-row-meta" id="account-catalog-contrib-badge">Off</span>
-          </button>
-          <button class="account-row" type="button" id="btn-toggle-sync-wifi-only">
-            <span class="account-row-icon">📶</span>
-            <span class="account-row-text" data-i18n="accountSyncWifiOnly">Sync on Wi-Fi only</span>
-            <span class="account-row-meta" id="account-sync-wifi-badge">Off</span>
-          </button>
-          <button class="account-row" type="button" id="btn-toggle-haptics">
-            <span class="account-row-icon">〰</span>
-            <span class="account-row-text">Haptic Feedback</span>
-            <span class="account-row-meta" id="account-haptics-badge">On</span>
-          </button>
-          <button class="account-row" type="button" id="btn-toggle-privacy-shield">
-            <span class="account-row-icon">◌</span>
-            <span class="account-row-text" data-i18n="accountHideScreen">Hide Screen (Privacy)</span>
-            <span class="account-chev">›</span>
-          </button>
-        </div>
-
-        <div class="account-group-label">BACKUP</div>
-        <div class="account-group">
           <button class="account-row" type="button" data-account-sub="backup">
-            <span class="account-row-icon">↑</span>
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 13v8"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="m9 16 3-3 3 3"/><rect x="2" y="3" width="20" height="5" rx="1"/></svg></span>
             <span class="account-row-text" data-i18n="accountBackup">Backup &amp; Import</span>
-            <span class="account-chev">›</span>
-          </button>
-          <button class="account-row" type="button" id="btn-export-tachibk">
-            <span class="account-row-icon">↓</span>
-            <span class="account-row-text" data-i18n="accountExport">Export Backup</span>
-            <span class="account-chev">›</span>
-          </button>
-        </div>
-
-        <div class="account-group-label">PREFERENCES &amp; APPS</div>
-        <div class="account-group">
-          <div class="account-row static">
-            <span class="account-row-text" data-i18n="accountLanguage">Language</span>
-            <select class="select" id="select-language" aria-label="Language" style="width:auto; min-width:152px;">
-              <option value="en">English</option>
-              <option value="id">Bahasa Indonesia</option>
-              <option value="zh-CN">简体中文</option>
-              <option value="zh-TW">繁體中文</option>
-              <option value="ja">日本語</option>
-              <option value="ko">한국어</option>
-              <option value="ar">العربية</option>
-            </select>
-          </div>
-          <div class="account-row static">
-            <span class="account-row-text" data-i18n="accountStartScreen">Start Screen</span>
-            <div class="mini-seg" role="group" aria-label="Default start screen">
-              <button class="mini-seg-btn" type="button" data-start-tab="home" aria-pressed="true" data-i18n="navHome">Home</button>
-              <button class="mini-seg-btn" type="button" data-start-tab="library" aria-pressed="false" data-i18n="navLibrary">Library</button>
-            </div>
-          </div>
-          <div class="account-row static" style="flex-direction:column; align-items:stretch; gap:8px;">
-            <span class="account-row-text" data-i18n="accountAppearance">Theme</span>
-            <div class="theme-chip-grid" role="group" aria-label="Theme">
-              <button class="mini-seg-btn" type="button" data-theme-pick="charcoal" aria-pressed="true" data-i18n="accountDark">Dark</button>
-              <button class="mini-seg-btn" type="button" data-theme-pick="amoled" aria-pressed="false">AMOLED</button>
-              <button class="mini-seg-btn" type="button" data-theme-pick="paper" aria-pressed="false" data-i18n="accountLight">Light</button>
-              <button class="mini-seg-btn" type="button" data-theme-pick="catppuccin" aria-pressed="false">Catppuccin</button>
-              <button class="mini-seg-btn" type="button" data-theme-pick="nord" aria-pressed="false">Nord</button>
-              <button class="mini-seg-btn" type="button" data-theme-pick="tokyonight" aria-pressed="false">Tokyo Night</button>
-            </div>
-          </div>
-          <div class="account-row static" id="account-app-icon-row" hidden style="flex-direction:column; align-items:stretch; gap:8px;">
-            <div>
-              <span class="account-row-text" data-i18n="accountAppIcon">App Icon</span>
-              <div class="muted" style="font-size:11.5px; margin-top:2px;" data-i18n="accountAppIconHint">Your Android launcher may take a few seconds to refresh the icon.</div>
-            </div>
-            <div class="app-icon-grid" role="group" aria-label="App Icon">
-              <button class="app-icon-choice" type="button" data-app-icon-pick="default" aria-pressed="true">
-                <img src="./assets/icons/preset-default.webp" alt="Default" loading="lazy" />
-                <span data-i18n="appIconDefault">Default</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="ink" aria-pressed="false">
-                <img src="./assets/icons/preset-ink.webp" alt="Ink" loading="lazy" />
-                <span data-i18n="appIconInk">Ink</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="cream" aria-pressed="false">
-                <img src="./assets/icons/preset-cream.webp" alt="Cream" loading="lazy" />
-                <span data-i18n="appIconCream">Cream</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="gold" aria-pressed="false">
-                <img src="./assets/icons/preset-gold.webp" alt="Gold" loading="lazy" />
-                <span data-i18n="appIconGold">Gold</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="navy" aria-pressed="false">
-                <img src="./assets/icons/preset-navy.webp" alt="Navy" loading="lazy" />
-                <span data-i18n="appIconNavy">Navy</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="kumo" aria-pressed="false">
-                <img src="./assets/icons/preset-kumo.webp" alt="Kumo" loading="lazy" />
-                <span data-i18n="appIconKumo">Kumo</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="bookworm" aria-pressed="false">
-                <img src="./assets/icons/preset-bookworm.webp" alt="Bookworm" loading="lazy" />
-                <span data-i18n="appIconBookworm">Bookworm</span>
-              </button>
-              <button class="app-icon-choice" type="button" data-app-icon-pick="night" aria-pressed="false">
-                <img src="./assets/icons/preset-night.webp" alt="Night" loading="lazy" />
-                <span data-i18n="appIconNight">Night</span>
-              </button>
-            </div>
-          </div>
-          <button class="account-row" type="button" id="btn-open-reading-stats">
-            <span class="account-row-icon">📊</span>
-            <span class="account-row-text" data-i18n="accountReadingStats">Reading Stats &amp; Wrapped</span>
-            <span class="account-chev">›</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
           </button>
           <button class="account-row" type="button" id="btn-open-download-queue">
-            <span class="account-row-icon">⬇</span>
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg></span>
             <span class="account-row-text" data-i18n="accountDownloads">Downloads &amp; Offline</span>
             <span class="tag-badge" id="account-downloads-badge">0 offline</span>
-            <span class="account-chev">›</span>
-          </button>
-          <button class="account-row" type="button" id="btn-check-app-update" hidden>
-            <span class="account-row-icon">↻</span>
-            <span class="account-row-text" data-i18n="accountAppUpdates">Check App Updates</span>
-            <span class="tag-badge" id="account-update-badge" hidden></span>
-            <span class="account-chev">›</span>
-          </button>
-          <button class="account-row" type="button" id="btn-open-downloads">
-            <span class="account-row-icon">⊞</span>
-            <span class="account-row-text" data-i18n="accountApps">Get Android &amp; Desktop Apps</span>
-            <span class="account-chev">›</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
           </button>
         </div>
 
-        <div class="account-group-label">COMMUNITY &amp; SUPPORT</div>
         <div class="account-group">
-          <a class="account-row" href="https://komikumo.com/" target="_blank" rel="noopener noreferrer" style="text-decoration:none; color:inherit;">
-            <span class="account-row-icon">🌐</span>
-            <span class="account-row-text">Komikumo Website &amp; Community Hub</span>
-            <span class="account-chev">↗</span>
-          </a>
-          <a class="account-row" href="https://komikumo.com/support" target="_blank" rel="noopener noreferrer" style="text-decoration:none; color:inherit;">
-            <span class="account-row-icon">♥</span>
-            <span class="account-row-text" data-i18n="accountSupportUs">Support us</span>
-            <span class="account-chev">↗</span>
-          </a>
-          <a class="account-row" href="https://komikumo.com/faq" target="_blank" rel="noopener noreferrer" style="text-decoration:none; color:inherit;">
-            <span class="account-row-icon">?</span>
-            <span class="account-row-text">Help, Docs &amp; FAQ</span>
-            <span class="account-chev">↗</span>
-          </a>
+          <button class="account-row" type="button" data-account-sub="vault">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg></span>
+            <span class="account-row-text" data-i18n="accountProfiles">Profiles &amp; PIN</span>
+            <span class="account-row-meta" id="account-profiles-badge">1</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <button class="account-row" type="button" data-account-sub="privacy">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span>
+            <span class="account-row-text" data-i18n="accountPrivacy">Privacy</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
         </div>
 
-        <div class="account-foot-note">
-          <span class="status-dot" id="wasm-dot" style="display:inline-block; vertical-align:middle; margin-right:4px;"></span><span id="wasm-label" class="mono">Engine ready</span> · <span class="mono" id="account-core-version">v0.5.1</span> · <a href="https://komikumo.com/" target="_blank" rel="noopener noreferrer">komikumo.com</a> · <a href="https://komikumo.com/support" target="_blank" rel="noopener noreferrer">Support</a> · <a href="./privacy.html" target="_blank" rel="noopener">Privacy</a>
+        <div class="account-group">
+          <button class="account-row" type="button" data-account-sub="appearance">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg></span>
+            <span class="account-row-text" data-i18n="accountAppearance">Appearance</span>
+            <span class="account-row-meta" id="account-theme-meta"></span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <button class="account-row" type="button" data-account-sub="general">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></span>
+            <span class="account-row-text" data-i18n="accountGeneral">General</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <div class="account-group">
+          <button class="account-row" type="button" id="btn-open-reading-stats">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg></span>
+            <span class="account-row-text" data-i18n="accountReadingStats">Reading Stats &amp; Wrapped</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <div class="account-group">
+          <button class="account-row" type="button" data-account-sub="about">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></svg></span>
+            <span class="account-row-text" data-i18n="accountHelpAbout">Help &amp; About</span>
+            <span class="tag-badge" id="account-update-badge" hidden></span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <a class="account-row" href="https://komikumo.com/support" target="_blank" rel="noopener noreferrer">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/></svg></span>
+            <span class="account-row-text" data-i18n="accountSupportUs">Support us</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
+          </a>
         </div>
       </div>
 
-      <!-- Account Sub-Pane: Cloud Sync -->
       <div id="account-pane-sync" class="account-body stack" hidden>
         <!-- Clean GLC Connected Card (shown when signed in via GLC Account) -->
         <div class="sync-hero-card" id="sync-glc-connected-card" hidden>
@@ -1101,6 +989,14 @@
             <button class="btn btn-sm" id="btn-glc-oauth-signout" type="button" hidden>Sign Out &amp; Revoke</button>
             <span class="muted" id="glc-oauth-status" style="font-size:12px;"></span>
           </div>
+        </div>
+
+        <div class="account-group">
+          <button class="account-row" type="button" role="switch" aria-checked="false" id="btn-toggle-sync-wifi-only">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.859a10 10 0 0 1 14 0"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/></svg></span>
+            <span class="account-row-text" data-i18n="accountSyncWifiOnly">Sync on Wi-Fi only</span>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
         </div>
 
         <!-- Active 2-Way External Trackers (AniList & MyAnimeList) -->
@@ -1226,6 +1122,187 @@
         </details>
       </div>
 
+      <!-- Account Sub-Pane: Privacy -->
+      <div id="account-pane-privacy" class="account-body stack" hidden>
+        <div class="account-group">
+          <button class="account-row" type="button" role="switch" aria-checked="false" id="btn-toggle-incognito">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18a2 2 0 0 0-4 0"/><path d="m19 11-2.11-6.657a2 2 0 0 0-2.752-1.148l-1.276.61A2 2 0 0 1 12 4H8.5a2 2 0 0 0-1.925 1.456L5 11"/><path d="M2 11h20"/><circle cx="17" cy="18" r="3"/><circle cx="7" cy="18" r="3"/></svg></span>
+            <span class="account-row-text" data-i18n="accountIncognito">Incognito Mode</span>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
+          <button class="account-row" type="button" id="btn-toggle-privacy-shield">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.8 10.8 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg></span>
+            <span class="account-row-text" data-i18n="accountHideScreen">Hide Screen (Privacy)</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+        <p class="account-group-note" data-i18n="accountIncognitoNote">Incognito pauses reading history and auto-sync. Hide Screen covers the app until you reopen it.</p>
+
+        <div class="account-group">
+          <button class="account-row" type="button" role="switch" aria-checked="false" id="btn-toggle-catalog-contrib">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.172 2a2 2 0 0 1 1.414.586l6.71 6.71a2.4 2.4 0 0 1 0 3.408l-4.592 4.592a2.4 2.4 0 0 1-3.408 0l-6.71-6.71A2 2 0 0 1 6 9.172V3a1 1 0 0 1 1-1z"/><path d="M2 7v6.172a2 2 0 0 0 .586 1.414l6.71 6.71a2.4 2.4 0 0 0 3.191.193"/><circle cx="10.5" cy="6.5" r=".5" fill="currentColor"/></svg></span>
+            <span class="account-row-text">Smart Library Normalization</span>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
+          <button class="account-row" type="button" role="switch" aria-checked="false" id="btn-toggle-usage-stats" hidden>
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"/><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/></svg></span>
+            <span class="account-row-text" data-i18n="accountUsageStats">Anonymous Usage Stats</span>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
+        </div>
+        <p class="account-group-note" data-i18n="accountNormalizeNote">Smart Library Normalization sends details of your titles to Komikumo so the same series matches across sources.</p>
+      </div>
+
+      <!-- Account Sub-Pane: Appearance -->
+      <div id="account-pane-appearance" class="account-body stack" hidden>
+        <div class="account-group">
+          <button class="account-row" type="button" data-theme-pick="charcoal" aria-pressed="true">
+            <span class="theme-swatch" style="--swatch-bg:#181a1f; --swatch-accent:#FFC83D;" aria-hidden="true"></span>
+            <span class="account-row-text" data-i18n="accountDark">Dark</span>
+            <svg class="account-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          </button>
+          <button class="account-row" type="button" data-theme-pick="amoled" aria-pressed="false">
+            <span class="theme-swatch" style="--swatch-bg:#000000; --swatch-accent:#FFC83D;" aria-hidden="true"></span>
+            <span class="account-row-text">AMOLED</span>
+            <svg class="account-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          </button>
+          <button class="account-row" type="button" data-theme-pick="paper" aria-pressed="false">
+            <span class="theme-swatch" style="--swatch-bg:#FFF8E8; --swatch-accent:#FFC83D;" aria-hidden="true"></span>
+            <span class="account-row-text" data-i18n="accountLight">Light</span>
+            <svg class="account-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          </button>
+          <button class="account-row" type="button" data-theme-pick="catppuccin" aria-pressed="false">
+            <span class="theme-swatch" style="--swatch-bg:#1e1e2e; --swatch-accent:#cba6f7;" aria-hidden="true"></span>
+            <span class="account-row-text">Catppuccin</span>
+            <svg class="account-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          </button>
+          <button class="account-row" type="button" data-theme-pick="nord" aria-pressed="false">
+            <span class="theme-swatch" style="--swatch-bg:#2e3440; --swatch-accent:#88c0d0;" aria-hidden="true"></span>
+            <span class="account-row-text">Nord</span>
+            <svg class="account-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          </button>
+          <button class="account-row" type="button" data-theme-pick="tokyonight" aria-pressed="false">
+            <span class="theme-swatch" style="--swatch-bg:#1a1b26; --swatch-accent:#7aa2f7;" aria-hidden="true"></span>
+            <span class="account-row-text">Tokyo Night</span>
+            <svg class="account-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          </button>
+        </div>
+
+        <div class="stack account-section" id="account-app-icon-row" hidden>
+          <div class="account-group-label" data-i18n="accountAppIcon">App Icon</div>
+          <div class="account-group account-group-padded">
+            <div class="app-icon-grid" role="group" aria-label="App Icon">
+              <button class="app-icon-choice" type="button" data-app-icon-pick="default" aria-pressed="true">
+                <img src="./assets/icons/preset-default.webp" alt="Default" loading="lazy" />
+                <span data-i18n="appIconDefault">Default</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="ink" aria-pressed="false">
+                <img src="./assets/icons/preset-ink.webp" alt="Ink" loading="lazy" />
+                <span data-i18n="appIconInk">Ink</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="cream" aria-pressed="false">
+                <img src="./assets/icons/preset-cream.webp" alt="Cream" loading="lazy" />
+                <span data-i18n="appIconCream">Cream</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="gold" aria-pressed="false">
+                <img src="./assets/icons/preset-gold.webp" alt="Gold" loading="lazy" />
+                <span data-i18n="appIconGold">Gold</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="navy" aria-pressed="false">
+                <img src="./assets/icons/preset-navy.webp" alt="Navy" loading="lazy" />
+                <span data-i18n="appIconNavy">Navy</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="kumo" aria-pressed="false">
+                <img src="./assets/icons/preset-kumo.webp" alt="Kumo" loading="lazy" />
+                <span data-i18n="appIconKumo">Kumo</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="bookworm" aria-pressed="false">
+                <img src="./assets/icons/preset-bookworm.webp" alt="Bookworm" loading="lazy" />
+                <span data-i18n="appIconBookworm">Bookworm</span>
+              </button>
+              <button class="app-icon-choice" type="button" data-app-icon-pick="night" aria-pressed="false">
+                <img src="./assets/icons/preset-night.webp" alt="Night" loading="lazy" />
+                <span data-i18n="appIconNight">Night</span>
+              </button>
+            </div>
+          </div>
+          <p class="account-group-note" data-i18n="accountAppIconHint">Your Android launcher may take a few seconds to refresh the icon.</p>
+        </div>
+      </div>
+
+      <!-- Account Sub-Pane: General -->
+      <div id="account-pane-general" class="account-body stack" hidden>
+        <div class="account-group">
+          <div class="account-row static">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg></span>
+            <span class="account-row-text" data-i18n="accountLanguage">Language</span>
+            <select class="select" id="select-language" aria-label="Language" style="width:auto; min-width:152px;">
+              <option value="en">English</option>
+              <option value="id">Bahasa Indonesia</option>
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁體中文</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+              <option value="ar">العربية</option>
+            </select>
+          </div>
+          <div class="account-row static">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+            <span class="account-row-text" data-i18n="accountStartScreen">Start Screen</span>
+            <div class="mini-seg" role="group" aria-label="Default start screen">
+              <button class="mini-seg-btn" type="button" data-start-tab="home" aria-pressed="true" data-i18n="navHome">Home</button>
+              <button class="mini-seg-btn" type="button" data-start-tab="library" aria-pressed="false" data-i18n="navLibrary">Library</button>
+            </div>
+          </div>
+          <button class="account-row" type="button" role="switch" aria-checked="false" id="btn-toggle-haptics">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 8 2 2-2 2 2 2-2 2"/><path d="m22 8-2 2 2 2-2 2 2 2"/><rect x="8" y="5" width="8" height="14" rx="2"/></svg></span>
+            <span class="account-row-text" data-i18n="accountHaptics">Haptic Feedback</span>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Account Sub-Pane: Help & About -->
+      <div id="account-pane-about" class="account-body stack" hidden>
+        <div class="account-group">
+          <a class="account-row" href="https://komikumo.com/faq" target="_blank" rel="noopener noreferrer">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></svg></span>
+            <span class="account-row-text" data-i18n="accountHelpDocs">Help &amp; FAQ</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
+          </a>
+          <a class="account-row" href="https://komikumo.com/" target="_blank" rel="noopener noreferrer">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></span>
+            <span class="account-row-text" data-i18n="accountWebsite">Komikumo Website</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
+          </a>
+        </div>
+
+        <div class="account-group">
+          <button class="account-row" type="button" id="btn-check-app-update" hidden>
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/></svg></span>
+            <span class="account-row-text" data-i18n="accountAppUpdates">Check App Updates</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <button class="account-row" type="button" id="btn-open-downloads">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14v4"/><path d="M18 5a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h7"/><path d="M7 18h4"/><rect x="15" y="9" width="7" height="12" rx="2"/></svg></span>
+            <span class="account-row-text" data-i18n="accountApps">Get Android &amp; Desktop Apps</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <div class="account-group">
+          <a class="account-row" href="./privacy.html" target="_blank" rel="noopener">
+            <span class="account-row-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span>
+            <span class="account-row-text" data-i18n="accountPrivacyPolicy">Privacy Policy</span>
+            <svg class="account-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
+          </a>
+        </div>
+
+        <div class="account-foot-note">
+          <span class="status-dot" id="wasm-dot" style="display:inline-block; vertical-align:middle; margin-right:4px;"></span><span id="wasm-label" class="mono">Engine ready</span> · <span class="mono" id="account-core-version">v0.5.1</span>
+        </div>
+      </div>
+
       <!-- Account Sub-Pane: Profiles & Stealth Vault -->
       <div id="account-pane-vault" class="account-body stack" hidden>
         <div class="row-between">
@@ -1242,7 +1319,7 @@
               <div style="font-weight:600; font-size:13.5px;">Biometric / Device App Lock</div>
               <div class="muted" style="font-size:12px;">Require fingerprint, face, or device PIN when opening Komikumo Exp.</div>
             </div>
-            <input type="checkbox" id="biometric-lock-toggle" />
+            <input class="switch" type="checkbox" role="switch" id="biometric-lock-toggle" />
           </label>
         </div>
       </div>
