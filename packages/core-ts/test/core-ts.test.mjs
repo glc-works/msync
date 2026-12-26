@@ -4,6 +4,8 @@ import {
   ProfileSessionController,
   MsyncSyncClient,
   mergePortableReposAndStores,
+  findStalePeerDevices,
+  parseS3ContinuationToken,
   SuwayomiProvider,
   KomgaProvider,
 } from "../src/index.mjs";
@@ -1691,6 +1693,298 @@ test("Wave-4 smart migration ranking, reading stats, trackers list import, updat
   assert.deepEqual(
     filtered.map((x) => x.pluginId),
     ["komik"],
+  );
+});
+
+test("MsyncSyncClient paginates S3 ListObjectsV2 ContinuationToken and retries transient 503 with fresh SigV4", async () => {
+  assert.equal(
+    parseS3ContinuationToken(
+      "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>tok&amp;1</NextContinuationToken></ListBucketResult>",
+    ),
+    "tok&1",
+  );
+  assert.equal(
+    parseS3ContinuationToken(
+      "<ListBucketResult><IsTruncated>false</IsTruncated><NextContinuationToken>ignored</NextContinuationToken></ListBucketResult>",
+    ),
+    null,
+  );
+
+  let signCalls = 0;
+  let page1Attempts = 0;
+  const requestedUrls = [];
+  const bridge = {
+    signS3Request(reqJson) {
+      signCalls += 1;
+      const req = JSON.parse(reqJson);
+      return JSON.stringify({
+        ok: true,
+        data: { Authorization: `AWS4-MOCK-${signCalls}`, "x-canonical-query": req.canonicalQuery },
+      });
+    },
+    parseS3ListObjectsKeys(xml) {
+      const keys = [];
+      for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) keys.push(m[1]);
+      return JSON.stringify({ ok: true, data: keys });
+    },
+    decodeSyncOpsGzipBase64(b64) {
+      return JSON.stringify({ ok: true, data: JSON.parse(Buffer.from(b64, "base64").toString("utf8")) });
+    },
+    applySyncBatch(reqJson) {
+      const { state, ops } = JSON.parse(reqJson);
+      return JSON.stringify({
+        ok: true,
+        data: { state, applied: ops.length, skippedStale: 0, skippedTombstoned: 0 },
+      });
+    },
+  };
+
+  const client = new MsyncSyncClient({
+    bridge,
+    httpFetch: async (url) => {
+      requestedUrls.push(url);
+      if (url.includes("list-type=2") && !url.includes("continuation-token=")) {
+        page1Attempts += 1;
+        if (page1Attempts === 1) {
+          return { ok: false, status: 503, headers: new Headers() };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>page&amp;2</NextContinuationToken><Contents><Key>devices/peer-1/head.json</Key></Contents></ListBucketResult>`,
+        };
+      }
+      if (url.includes("continuation-token=page%262")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>devices/peer-2/head.json</Key></Contents></ListBucketResult>`,
+        };
+      }
+      if (url.endsWith("/devices/peer-1/head.json")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            schemaVersion: 1,
+            deviceId: "peer-1",
+            deviceName: "Pixel",
+            headSeq: 1,
+            snapshotSeq: 1,
+            snapshotFile: "snapshot-00000001.jsonl.gz",
+            opFiles: [],
+            updatedAt: 1000,
+          }),
+        };
+      }
+      if (url.endsWith("/devices/peer-2/head.json")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            schemaVersion: 1,
+            deviceId: "peer-2",
+            deviceName: "Tablet",
+            headSeq: 2,
+            snapshotSeq: 2,
+            snapshotFile: "snapshot-00000002.jsonl.gz",
+            opFiles: [],
+            updatedAt: 2000,
+          }),
+        };
+      }
+      const payload = Buffer.from(JSON.stringify([{ opId: url, type: "MANGA_FAVORITE", timestamp: 1000 }]));
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength),
+      };
+    },
+  });
+  client.propfindRetryDelaysMs = [0, 0];
+
+  const res = await client.pullAndMergeS3Peers({
+    baseUrl: "https://r2.example.com/komikumo-bucket",
+    region: "auto",
+    accessKey: "ak",
+    secretKey: "sk",
+    devicesPrefix: "devices",
+    localDeviceId: "local-dev",
+  });
+
+  assert.equal(page1Attempts, 2);
+  assert.equal(res.peersSynced.length, 2);
+  assert.deepEqual(
+    res.peersSynced.map((p) => p.deviceId).sort(),
+    ["peer-1", "peer-2"],
+  );
+  assert.equal(res.totalApplied, 2);
+  assert.ok(requestedUrls.some((u) => u.includes("continuation-token=page%262")));
+  assert.ok(signCalls >= 7);
+});
+
+test("MsyncSyncClient uses GL Drive If-None-Match 304, batch-delete (with 404 fallback), and stale peer GC", async () => {
+  const seenHeaders = [];
+  const bridge = createFakeBridge();
+  bridge.decodeSyncOpsGzipBase64 = (b64) =>
+    JSON.stringify({ ok: true, data: JSON.parse(Buffer.from(b64, "base64").toString("utf8")) });
+  bridge.applySyncBatch = (reqJson) => {
+    const { state, ops } = JSON.parse(reqJson);
+    return JSON.stringify({
+      ok: true,
+      data: { state, applied: ops.length, skippedStale: 0, skippedTombstoned: 0 },
+    });
+  };
+
+  let opFileFetched = false;
+  const pullClient = new MsyncSyncClient({
+    bridge,
+    httpFetch: async (url, init = {}) => {
+      seenHeaders.push({ url, method: init.method || "GET", headers: init.headers || {} });
+      if (url.includes("/list?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ exists: true, path: "devices", directories: ["peer-a"], files: [] }),
+        };
+      }
+      if (url.includes("peer-a%2Fhead.json")) {
+        if (init.headers?.["If-None-Match"] === '"etag-v1"') {
+          return {
+            ok: false,
+            status: 304,
+            headers: new Headers({ ETag: '"etag-v1"' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ ETag: '"etag-v1"' }),
+          json: async () => ({
+            schemaVersion: 1,
+            deviceId: "peer-a",
+            deviceName: "Phone A",
+            headSeq: 3,
+            snapshotSeq: 3,
+            snapshotFile: "snapshot-00000003.jsonl.gz",
+            opFiles: [],
+            updatedAt: 5000,
+          }),
+        };
+      }
+      opFileFetched = true;
+      const payload = Buffer.from(JSON.stringify([{ opId: "1", type: "MANGA_FAVORITE", timestamp: 5000 }]));
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength),
+      };
+    },
+  });
+  pullClient.propfindRetryDelaysMs = [0];
+
+  const firstPull = await pullClient.pullAndMergeWebdavPeers({
+    baseUrl: "https://drive.example/dav",
+    glDriveApiUrl: "https://drive.example/api/drive/app/v1",
+    glDriveBearerToken: "gld_tok",
+    devicesPrefix: "devices",
+    localDeviceId: "web-self",
+  });
+  assert.equal(firstPull.peerHeads["peer-a"].headEtag, '"etag-v1"');
+  assert.equal(opFileFetched, true);
+
+  opFileFetched = false;
+  const secondPull = await pullClient.pullAndMergeWebdavPeers({
+    baseUrl: "https://drive.example/dav",
+    glDriveApiUrl: "https://drive.example/api/drive/app/v1",
+    glDriveBearerToken: "gld_tok",
+    devicesPrefix: "devices",
+    localDeviceId: "web-self",
+    knownPeerHeads: firstPull.peerHeads,
+  });
+  assert.equal(opFileFetched, false);
+  assert.equal(secondPull.changedPeers, 0);
+  assert.equal(secondPull.peersSynced[0].unchanged, true);
+  assert.equal(secondPull.peerHeads["peer-a"].headEtag, '"etag-v1"');
+
+  // Batch-delete happy path + guard against deleting head.json or current snapshotFile
+  const batchPayloads = [];
+  const batchClient = new MsyncSyncClient({
+    bridge,
+    httpFetch: async (url, init = {}) => {
+      if (url.endsWith("/batch-delete")) {
+        batchPayloads.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true, deleted: [], missing: [], errors: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  batchClient.propfindRetryDelaysMs = [0];
+  await batchClient.pushSingleSnapshot({
+    baseUrl: "https://drive.example/dav",
+    glDriveApiUrl: "https://drive.example/api/drive/app/v1",
+    glDriveBearerToken: "gld_tok",
+    devicesPrefix: "devices",
+    deviceId: "web-self",
+    deviceName: "Web",
+    ops: [{ opId: "op-1", type: "MANGA_FAVORITE" }],
+    headSeq: 10,
+    previousSnapshotFile: "snapshot-00000005.jsonl.gz",
+    obsoleteOpFiles: [
+      { file: "ops/00000006-00000007.jsonl.gz" },
+      { file: "ops/00000006-00000007.jsonl.gz" },
+      { file: "head.json" },
+      { file: "snapshot-00000010.jsonl.gz" },
+    ],
+  });
+  assert.equal(batchPayloads.length, 1);
+  assert.deepEqual(batchPayloads[0].paths, [
+    "devices/web-self/snapshot-00000005.jsonl.gz",
+    "devices/web-self/ops/00000006-00000007.jsonl.gz",
+  ]);
+
+  // Batch-delete 404 gracefully falls back to individual DELETE calls
+  const singleDeletes = [];
+  const fallbackClient = new MsyncSyncClient({
+    bridge,
+    httpFetch: async (url, init = {}) => {
+      if (url.endsWith("/batch-delete")) return { ok: false, status: 404 };
+      if (init.method === "DELETE") singleDeletes.push(url);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  fallbackClient.propfindRetryDelaysMs = [0];
+  await fallbackClient.pushSingleSnapshot({
+    baseUrl: "https://drive.example/dav",
+    glDriveApiUrl: "https://drive.example/api/drive/app/v1",
+    glDriveBearerToken: "gld_tok",
+    devicesPrefix: "devices",
+    deviceId: "web-self",
+    deviceName: "Web",
+    ops: [{ opId: "op-1", type: "MANGA_FAVORITE" }],
+    headSeq: 10,
+    previousSnapshotFile: "snapshot-00000005.jsonl.gz",
+    obsoleteOpFiles: [{ file: "ops/00000006-00000007.jsonl.gz" }],
+  });
+  assert.equal(singleDeletes.length, 2);
+
+  // Stale peer GC helper excludes localDeviceId and fresh peers
+  const nowMs = 1_800_000_000_000;
+  const stale = findStalePeerDevices({
+    localDeviceId: "web-self",
+    maxAgeMs: 90 * 24 * 60 * 60 * 1000,
+    nowMs,
+    peerHeads: {
+      "web-self": { deviceName: "Self", updatedAt: nowMs - 200 * 86_400_000 },
+      "old-phone": { deviceName: "Old Pixel", updatedAt: nowMs - 120 * 86_400_000 },
+      "fresh-tab": { deviceName: "Tab", updatedAt: nowMs - 10 * 86_400_000 },
+    },
+  });
+  assert.deepEqual(
+    stale.map((d) => d.deviceId),
+    ["old-phone"],
   );
 });
 
