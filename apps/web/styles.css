@@ -1313,6 +1313,58 @@ body.privacy-shield .privacy-curtain {
   background: var(--bg-hover);
 }
 
+.profile-menu {
+  width: 248px;
+  max-width: calc(100vw - 28px);
+}
+
+.profile-menu-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  right: auto;
+  left: 0;
+  width: 100%;
+  min-width: 0;
+}
+
+.profile-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+}
+
+.profile-menu-item {
+  flex-shrink: 0;
+  justify-content: flex-start;
+  min-height: 44px;
+}
+
+.profile-menu-item > svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
+.profile-menu-item > svg:first-child {
+  box-sizing: content-box;
+  padding: 0 6px;
+}
+
+.profile-menu-item[aria-checked="true"] > svg {
+  color: var(--accent-text);
+}
+
+.profile-menu-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dropdown-sep {
   height: 1px;
   background: var(--hairline);

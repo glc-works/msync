@@ -1387,8 +1387,12 @@ function bindEvents() {
 
   // Topbar Sync Ring & Account Sheet (Apple Books-style)
   $("btn-topbar-sync")?.addEventListener("click", triggerQuickSync);
-  $("btn-topbar-account")?.addEventListener("click", () => openAccountSheet("main"));
-  $("btn-open-account-rail")?.addEventListener("click", () => openAccountSheet("main"));
+  const profileMenuActions = {
+    onManage: () => openAccountSheet("vault"),
+    onSettings: () => openAccountSheet("main"),
+  };
+  profileVaultView.bindProfileMenu($("btn-topbar-account"), $("topbar-profile-menu"), profileMenuActions);
+  profileVaultView.bindProfileMenu($("btn-open-account-rail"), $("rail-profile-menu"), profileMenuActions);
   $("btn-close-account")?.addEventListener("click", closeAccountSheet);
   $("btn-account-back")?.addEventListener("click", () => setAccountSubPane("main"));
   $("modal-account")?.addEventListener("click", (ev) => {
@@ -2235,7 +2239,7 @@ function bindEvents() {
   $("modal-downloads")?.addEventListener("click", (ev) => {
     if (ev.target === $("modal-downloads")) $("modal-downloads").classList.remove("open");
   });
-  $("btn-open-pin-pad")?.addEventListener("click", openPinModal);
+  $("btn-open-pin-pad")?.addEventListener("click", () => openPinModal());
   $("btn-pin-topbar")?.addEventListener("click", () => {
     closeAccountSheet();
     openPinModal();
@@ -3299,6 +3303,7 @@ function bindEvents() {
         return true;
       }
     }
+    if (profileVaultView.closeProfileMenus()) return true;
     const pluginDrawer = $("drawer-plugin-setup");
     if (pluginDrawer && !pluginDrawer.hidden) {
       pluginDrawer.hidden = true;

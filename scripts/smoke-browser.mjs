@@ -294,6 +294,7 @@ async function main() {
       );
 
       document.getElementById("btn-topbar-account")?.click();
+      document.querySelector("#topbar-profile-menu [data-profile-menu-settings]")?.click();
       const accountOpen = Boolean(document.getElementById("modal-account")?.classList.contains("open"));
 
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
@@ -330,10 +331,77 @@ async function main() {
       }
     }
     if (!report.accountOpen) {
-      throw new Error("Account modal did not open when clicking #btn-topbar-account");
+      throw new Error("Settings did not open from the profile menu under #btn-topbar-account");
     }
     if (report.overflow) {
       throw new Error(`Horizontal overflow on mobile 390px: scrollWidth=${report.scrollWidth} > innerWidth=${report.innerWidth}`);
+    }
+
+    // Profile menu: an open profile switches at once, a PIN profile stays shut until its own PIN
+    // is entered (two share one here), and an inactive hidden profile is never listed.
+    await cdp.eval(`(() => {
+      const $ = (id) => document.getElementById(id);
+      window.__MSYNC_ANDROID_BACK__(); // leaves Settings
+      for (const [name, pin, hidden] of [["Smoke Open", "", false], ["Smoke A", "2580", false], ["Smoke B", "2580", false], ["Smoke Hidden", "9911", true]]) {
+        $("btn-open-create-profile").click();
+        $("new-prof-name").value = name;
+        $("new-prof-pin").value = pin;
+        $("new-prof-hidden").checked = hidden;
+        $("btn-submit-create-profile").click();
+      }
+    })()`);
+    const profileMenu = await cdp.eval(`(() => {
+      const $ = (id) => document.getElementById(id);
+      const menu = $("topbar-profile-menu");
+      const items = () => [...menu.querySelectorAll('[role="menuitemradio"]')];
+      const nameOf = (el) => el?.querySelector(".profile-menu-name").textContent;
+      const active = () => $("active-profile-name").textContent;
+      const open = () => { if (menu.hidden) $("btn-topbar-account").click(); };
+      const pick = (name) => { open(); items().find((el) => nameOf(el) === name).click(); };
+      const enter = (pin) => {
+        for (const d of pin) document.querySelector('#pin-grid [data-digit="' + d + '"]').click();
+        $("pin-submit").click();
+      };
+      const out = {};
+      open();
+      out.listed = items().map(nameOf).join();
+      const box = menu.getBoundingClientRect();
+      out.onScreen = box.height > 100 && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+      out.backClosed = window.__MSYNC_ANDROID_BACK__() && menu.hidden;
+      pick("Smoke Open");
+      out.openSwitch = active();
+      pick("Smoke B");
+      out.askedPin = $("modal-pin").classList.contains("open");
+      out.beforePin = active();
+      enter("1111");
+      out.wrongPin = active();
+      enter("2580");
+      out.rightPin = active();
+      open();
+      menu.querySelector("[data-profile-menu-pin]").click();
+      enter("9911");
+      out.hiddenByPin = active();
+      open();
+      out.hiddenListed = items().map(nameOf).join();
+      pick("Main");
+      out.backToMain = active();
+      return out;
+    })()`);
+    const expectedMenu = {
+      listed: "Main,Smoke Open,Smoke A,Smoke B",
+      onScreen: true,
+      backClosed: true,
+      openSwitch: "Smoke Open",
+      askedPin: true,
+      beforePin: "Smoke Open",
+      wrongPin: "Smoke Open",
+      rightPin: "Smoke B",
+      hiddenByPin: "Smoke Hidden",
+      hiddenListed: "Smoke Hidden,Main,Smoke Open,Smoke A,Smoke B",
+      backToMain: "Main",
+    };
+    if (JSON.stringify(profileMenu) !== JSON.stringify(expectedMenu)) {
+      throw new Error(`Profile menu failed: ${JSON.stringify(profileMenu)}`);
     }
 
     // Seed a work with a broken cover URL + Android extension binding to guard against

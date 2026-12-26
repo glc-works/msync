@@ -1,14 +1,16 @@
 /**
  * Wires a button to a `role="menu"` popup: closes on outside press, item choice, Tab and Escape,
  * moves focus with the arrow keys, and keeps `aria-expanded` in step with what is on screen.
+ * `onBeforeOpen` runs first, for menus whose items depend on current state.
  */
-export function createDropdownMenu(button, menu) {
+export function createDropdownMenu(button, menu, { onBeforeOpen } = {}) {
   const isOpen = () => Boolean(menu && !menu.hidden);
   const visibleItems = () =>
-    [...menu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.hidden && !item.disabled);
+    [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => !item.hidden && !item.disabled);
 
   function setOpen(open) {
     if (!button || !menu) return;
+    if (open) onBeforeOpen?.();
     menu.hidden = !open;
     button.setAttribute("aria-expanded", String(open));
   }
@@ -27,7 +29,7 @@ export function createDropdownMenu(button, menu) {
       if (isOpen() && ev.detail === 0) visibleItems()[0]?.focus();
     });
     menu.addEventListener("click", (ev) => {
-      if (ev.target.closest('[role="menuitem"]')) close();
+      if (ev.target.closest('[role^="menuitem"]')) close();
     });
     document.addEventListener(
       "pointerdown",

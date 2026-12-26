@@ -97,15 +97,22 @@
         </button>
       </nav>
 
-      <div class="rail-footer">
-        <button class="profile-pill" id="btn-open-account-rail" title="Account, Cloud Sync &amp; Settings">
+      <div class="rail-footer topbar-menu-wrap">
+        <button class="profile-pill" id="btn-open-account-rail" type="button" title="Profiles &amp; Settings">
           <div class="avatar-badge sm" id="rail-avatar-initial">K</div>
           <div class="profile-pill-meta">
             <span class="profile-pill-name" id="active-profile-name">Main</span>
             <span class="profile-pill-ns" id="active-profile-ns">Offline</span>
           </div>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
         </button>
+        <div class="topbar-dropdown profile-menu profile-menu-up" id="rail-profile-menu" role="menu" hidden>
+          <div class="profile-menu-list" data-profile-menu-list></div>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item profile-menu-item" type="button" role="menuitem" data-profile-menu-pin><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg><span class="profile-menu-name" data-i18n="menuEnterPin">Enter PIN</span></button>
+          <button class="dropdown-item profile-menu-item" type="button" role="menuitem" data-profile-menu-manage><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg><span class="profile-menu-name" data-i18n="menuManageProfiles">Manage Profiles</span></button>
+          <button class="dropdown-item profile-menu-item" type="button" role="menuitem" data-profile-menu-settings><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg><span class="profile-menu-name" data-i18n="menuSettings">Settings</span></button>
+        </div>
       </div>
     </aside>
 
@@ -135,9 +142,18 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
             <span class="sync-ring-dot" id="topbar-sync-dot"></span>
           </button>
-          <button class="avatar-btn" id="btn-topbar-account" type="button" aria-label="Account, Sync and Settings" title="Account &amp; Settings">
-            <span id="topbar-avatar-initial">M</span>
-          </button>
+          <div class="topbar-menu-wrap">
+            <button class="avatar-btn" id="btn-topbar-account" type="button" aria-label="Switch profile or open Settings" title="Profiles &amp; Settings">
+              <span id="topbar-avatar-initial">M</span>
+            </button>
+            <div class="topbar-dropdown profile-menu" id="topbar-profile-menu" role="menu" hidden>
+              <div class="profile-menu-list" data-profile-menu-list></div>
+              <div class="dropdown-sep"></div>
+              <button class="dropdown-item profile-menu-item" type="button" role="menuitem" data-profile-menu-pin><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg><span class="profile-menu-name" data-i18n="menuEnterPin">Enter PIN</span></button>
+              <button class="dropdown-item profile-menu-item" type="button" role="menuitem" data-profile-menu-manage><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg><span class="profile-menu-name" data-i18n="menuManageProfiles">Manage Profiles</span></button>
+              <button class="dropdown-item profile-menu-item" type="button" role="menuitem" data-profile-menu-settings><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg><span class="profile-menu-name" data-i18n="menuSettings">Settings</span></button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -1313,10 +1329,10 @@
   <div class="backdrop" id="modal-pin" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
     <div class="modal">
       <div class="row-between">
-        <h3 id="pin-modal-title">Profile PIN Unlock</h3>
+        <h3 id="pin-modal-title" data-i18n="pinUnlockTitle">Profile PIN Unlock</h3>
         <button class="btn btn-ghost btn-sm" id="btn-close-pin" type="button">Close</button>
       </div>
-      <p class="muted" style="margin:0; font-size:13px;">Enter any visible or hidden stealth profile PIN. Verified locally via Argon2id in Rust WASM.</p>
+      <p class="muted" style="margin:0; font-size:13px;" data-i18n="pinUnlockHint">Enter the profile's PIN. It is only checked on this device.</p>
       <div class="pin-dots" id="pin-dots"></div>
       <div id="pin-error" style="color:var(--accent-text); font-size:13px; text-align:center; min-height:18px;"></div>
       <div class="pin-grid" id="pin-grid">

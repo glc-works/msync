@@ -1,6 +1,14 @@
 import { unwrapEnvelope } from "../wasmBridge.mjs";
-import { saveRegistry } from "../store.mjs";
+import { t } from "../i18n.mjs";
+import { loadLanguage, saveRegistry } from "../store.mjs";
+import { createDropdownMenu } from "./dropdownMenu.mjs";
 import { escapeHtml } from "./runtime.mjs";
+
+// Lucide icons (ISC), https://github.com/lucide-icons/lucide
+const lucide = (paths) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const ICON_CHECK = lucide('<path d="M20 6 9 17l-5-5"/>');
+const ICON_LOCK = lucide('<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>');
 
 /**
  * Manages Multi-Profile Vault UI, Stealth PIN Pad, `.tachibk` decode preview,
@@ -8,6 +16,8 @@ import { escapeHtml } from "./runtime.mjs";
  */
 export function createProfileVaultView(ctx) {
   const { state, $, showToast, onActiveProfileChanged } = ctx;
+  const profileMenus = [];
+  let pinTargetId = null;
 
   async function handleTachibkFile(file) {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -95,7 +105,13 @@ export function createProfileVaultView(ctx) {
     }
   }
 
-  function openPinModal() {
+  /** `profile` is the one the person picked; without it any profile's PIN is accepted equally. */
+  function openPinModal(profile = null) {
+    pinTargetId = profile?.profileId || null;
+    const lang = loadLanguage();
+    $("pin-modal-title").textContent = profile
+      ? t("pinOpenProfile", lang).replace("{name}", () => profile.displayName)
+      : t("pinUnlockTitle", lang);
     state.pinBuffer = "";
     $("pin-error").textContent = "";
     renderPinDots();
@@ -118,7 +134,7 @@ export function createProfileVaultView(ctx) {
       return;
     }
     try {
-      const unlocked = state.session.unlockByPin(state.pinBuffer);
+      const unlocked = state.session.unlockByPin(state.pinBuffer, { preferredProfileId: pinTargetId });
       if (unlocked) {
         saveRegistry(state.session.registry);
         $("modal-pin").classList.remove("open");
@@ -133,6 +149,62 @@ export function createProfileVaultView(ctx) {
     } catch (err) {
       $("pin-error").textContent = err.message;
     }
+  }
+
+  function openProfile(prof) {
+    if (prof.authPolicy !== "NONE") {
+      openPinModal(prof);
+      return;
+    }
+    state.session.switchToOpenProfile(prof.profileId);
+    saveRegistry(state.session.registry);
+    onActiveProfileChanged();
+    showToast(`Switched to ${prof.displayName}`);
+  }
+
+  /** Lists visible profiles, plus the hidden one only while it is the one in use. */
+  function renderProfileMenu(list) {
+    list.innerHTML = "";
+    if (!state.session) return;
+    const active = state.session.activeProfile;
+    const profiles = state.session.visibleProfiles;
+    if (active.isHidden) profiles.unshift(active);
+    for (const prof of profiles) {
+      const isActive = prof.profileId === active.profileId;
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "dropdown-item profile-menu-item";
+      item.setAttribute("role", "menuitemradio");
+      item.setAttribute("aria-checked", String(isActive));
+      const initial = (prof.displayName || "M").trim().charAt(0).toUpperCase() || "M";
+      const needsPin = !isActive && prof.authPolicy !== "NONE";
+      if (needsPin) item.setAttribute("aria-label", `${prof.displayName}, PIN`);
+      item.innerHTML = `
+        <span class="avatar-badge sm" aria-hidden="true">${escapeHtml(initial)}</span>
+        <span class="profile-menu-name">${escapeHtml(prof.displayName)}</span>
+        ${isActive ? ICON_CHECK : needsPin ? ICON_LOCK : ""}
+      `;
+      item.addEventListener("click", () => {
+        if (!isActive) openProfile(prof);
+      });
+      list.appendChild(item);
+    }
+  }
+
+  function bindProfileMenu(button, menu, { onManage, onSettings }) {
+    if (!button || !menu) return;
+    const list = menu.querySelector("[data-profile-menu-list]");
+    profileMenus.push(createDropdownMenu(button, menu, { onBeforeOpen: () => renderProfileMenu(list) }));
+    menu.querySelector("[data-profile-menu-pin]").addEventListener("click", () => openPinModal());
+    menu.querySelector("[data-profile-menu-manage]").addEventListener("click", onManage);
+    menu.querySelector("[data-profile-menu-settings]").addEventListener("click", onSettings);
+  }
+
+  /** Returns true when a menu was open, so Android back can stop there. */
+  function closeProfileMenus() {
+    const open = profileMenus.filter((menu) => menu.isOpen());
+    open.forEach((menu) => menu.close());
+    return open.length > 0;
   }
 
   function renderVault() {
@@ -186,16 +258,7 @@ export function createProfileVaultView(ctx) {
       }
       const switchBtn = item.querySelector("[data-switch-prof]");
       if (switchBtn) {
-        switchBtn.addEventListener("click", () => {
-          if (prof.authPolicy === "NONE") {
-            state.session.switchToOpenProfile(prof.profileId);
-            saveRegistry(state.session.registry);
-            onActiveProfileChanged();
-            showToast(`Switched to ${prof.displayName}`);
-          } else {
-            openPinModal();
-          }
-        });
+        switchBtn.addEventListener("click", () => openProfile(prof));
       }
       list.appendChild(item);
     }
@@ -231,6 +294,8 @@ export function createProfileVaultView(ctx) {
     renderVault,
     lockToSafeProfile,
     openPinModal,
+    bindProfileMenu,
+    closeProfileMenus,
     renderPinDots,
     submitPinUnlock,
   };

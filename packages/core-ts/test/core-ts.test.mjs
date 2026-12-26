@@ -66,6 +66,18 @@ function createFakeBridge() {
   };
 }
 
+test("unlockByPin opens the picked profile when two profiles share a PIN", () => {
+  const session = new ProfileSessionController(createFakeBridge());
+  const first = session.addProfile({ displayName: "First", pin: "1122" });
+  const second = session.addProfile({ displayName: "Second", pin: "1122" });
+  const order = session.registry.profiles.map((p) => p.profileId);
+
+  assert.equal(session.unlockByPin("1122", { preferredProfileId: second }).profileId, second);
+  assert.equal(session.unlockByPin("1122").profileId, first);
+  assert.equal(session.unlockByPin("9999", { preferredProfileId: second }), null);
+  assert.deepEqual(session.registry.profiles.map((p) => p.profileId), order);
+});
+
 test("ProfileSessionController manages unlimited profiles, stealth PIN routing, privacy mode, and auto-lock", () => {
   let privacyEnabled = false;
   const session = new ProfileSessionController(createFakeBridge(), undefined, (enabled) => {
