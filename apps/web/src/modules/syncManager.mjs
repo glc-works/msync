@@ -160,6 +160,152 @@ export function describeIncompletePull(incompletePeers) {
   return `Couldn't read ${files} from ${peers.map((p) => p.deviceName).join(", ")}. Some changes are missing. Will retry on the next sync.`;
 }
 
+/**
+ * Diffs canonical snapshot ops against previously pushed op signatures and synthesizes
+ * incremental tombstone ops (`MANGA_FAVORITE(false)`, `CATEGORY_DELETE`, `PORTABLE_REPO_DELETE`,
+ * `TRACK_DELETE`) so ordinary removals stay on the tiny delta path instead of forcing full
+ * snapshot re-uploads. Sets `requiresCompaction = true` only for unrecognized removed keys.
+ */
+export function computeDeltaOpsWithTombstones({
+  ops = [],
+  prevSigs = {},
+  buildOpKeyAndSig,
+  deviceId = "",
+  nowMs = Date.now(),
+}) {
+  const nextSigs = {};
+  const changedOps = [];
+  for (const op of ops) {
+    const { key, sig } = buildOpKeyAndSig(op);
+    nextSigs[key] = sig;
+    if (prevSigs[key] !== sig) {
+      changedOps.push(op);
+    }
+  }
+
+  const removedKeys = Object.keys(prevSigs || {}).filter((k) => !(k in nextSigs));
+  const unfavoritedMangaKeys = new Set();
+  const tombstoneOps = [];
+  let requiresCompaction = false;
+  let synthIdx = 0;
+  const nextOpId = (prefix) => `${prefix}-${nowMs}-${++synthIdx}`;
+
+  for (const key of removedKeys) {
+    if (key.startsWith("MANGA_FAVORITE|")) {
+      const rest = key.slice("MANGA_FAVORITE|".length);
+      const sep = rest.indexOf("|");
+      if (sep > 0) {
+        const source = Number(rest.slice(0, sep)) || 0;
+        const url = rest.slice(sep + 1);
+        if (url) {
+          unfavoritedMangaKeys.add(rest);
+          tombstoneOps.push({
+            opId: nextOpId("unfav"),
+            deviceId,
+            seq: 0,
+            timestamp: nowMs,
+            type: "MANGA_FAVORITE",
+            manga: { source, url },
+            favorite: false,
+            favoriteAtMs: nowMs,
+          });
+          continue;
+        }
+      }
+      requiresCompaction = true;
+    } else if (key.startsWith("CATEGORY_UPSERT|")) {
+      const categoryName = key.slice("CATEGORY_UPSERT|".length);
+      if (categoryName) {
+        tombstoneOps.push({
+          opId: nextOpId("catdel"),
+          deviceId,
+          seq: 0,
+          timestamp: nowMs,
+          type: "CATEGORY_DELETE",
+          categoryName,
+        });
+        continue;
+      }
+      requiresCompaction = true;
+    } else if (key.startsWith("PORTABLE_REPO_UPSERT|")) {
+      const portableRepoUrl = key.slice("PORTABLE_REPO_UPSERT|".length);
+      if (portableRepoUrl) {
+        tombstoneOps.push({
+          opId: nextOpId("repodel"),
+          deviceId,
+          seq: 0,
+          timestamp: nowMs,
+          type: "PORTABLE_REPO_DELETE",
+          portableRepoUrl,
+        });
+        continue;
+      }
+      requiresCompaction = true;
+    } else if (key.startsWith("TRACK_UPSERT|")) {
+      const rest = key.slice("TRACK_UPSERT|".length);
+      const firstSep = rest.indexOf("|");
+      const lastSep = rest.lastIndexOf("|");
+      if (firstSep > 0 && lastSep > firstSep) {
+        const source = Number(rest.slice(0, firstSep)) || 0;
+        const url = rest.slice(firstSep + 1, lastSep);
+        const trackerId = Number(rest.slice(lastSep + 1)) || 0;
+        if (url && trackerId > 0) {
+          tombstoneOps.push({
+            opId: nextOpId("trdel"),
+            deviceId,
+            seq: 0,
+            timestamp: nowMs,
+            type: "TRACK_DELETE",
+            manga: { source, url },
+            trackerId,
+          });
+          continue;
+        }
+      }
+      requiresCompaction = true;
+    } else if (key.startsWith("MANGA_CATEGORIES|")) {
+      // Handled in second pass below once unfavoritedMangaKeys is complete.
+      continue;
+    } else {
+      requiresCompaction = true;
+    }
+  }
+
+  // Handle removed MANGA_CATEGORIES keys: if manga is still favorited, emit empty category list;
+  // if manga was unfavorited in the same cycle, the MANGA_FAVORITE(false) tombstone covers it.
+  for (const key of removedKeys) {
+    if (!key.startsWith("MANGA_CATEGORIES|")) continue;
+    const rest = key.slice("MANGA_CATEGORIES|".length);
+    if (unfavoritedMangaKeys.has(rest)) continue;
+    const sep = rest.indexOf("|");
+    if (sep > 0) {
+      const source = Number(rest.slice(0, sep)) || 0;
+      const url = rest.slice(sep + 1);
+      if (url) {
+        tombstoneOps.push({
+          opId: nextOpId("mcats"),
+          deviceId,
+          seq: 0,
+          timestamp: nowMs,
+          type: "MANGA_CATEGORIES",
+          manga: { source, url },
+          categoryNames: [],
+        });
+        continue;
+      }
+    }
+    requiresCompaction = true;
+  }
+
+  const deltaOps = [...changedOps, ...tombstoneOps];
+  return {
+    nextSigs,
+    changedOps: deltaOps,
+    removedCount: removedKeys.length,
+    requiresCompaction,
+  };
+}
+
 export function createSyncManager(ctx) {
   const {
     state,
@@ -1322,21 +1468,17 @@ export function createSyncManager(ctx) {
       const ops = buildSnapshotOpsFromLibrary();
       const activeCfg = await ensureFreshGlcAccessToken(active.profileId, cfg);
       const prevSigs = loadProfileSyncOpSignatures(active.profileId);
-      const nextSigs = {};
-      const changedOps = [];
-      for (const op of ops) {
-        const { key, sig } = buildCanonicalOpKeyAndSig(op);
-        nextSigs[key] = sig;
-        if (prevSigs[key] !== sig) {
-          changedOps.push(op);
-        }
-      }
-      // If any previously pushed entity disappeared (e.g. unfavorited/deleted), compact a fresh snapshot.
-      const hadRemovals = Object.keys(prevSigs).some((k) => !(k in nextSigs));
+      const { nextSigs, changedOps, removedCount, requiresCompaction } = computeDeltaOpsWithTombstones({
+        ops,
+        prevSigs,
+        buildOpKeyAndSig: buildCanonicalOpKeyAndSig,
+        deviceId: state.deviceId,
+        nowMs: Date.now(),
+      });
       const hasExistingSnapshot = Boolean(activeCfg.snapshotFile && Number(activeCfg.snapshotSeq) > 0);
       const existingOpFiles = Array.isArray(activeCfg.opFiles) ? activeCfg.opFiles : [];
 
-      if (!forceSnapshot && hasExistingSnapshot && changedOps.length === 0 && !hadRemovals) {
+      if (!forceSnapshot && hasExistingSnapshot && changedOps.length === 0 && removedCount === 0) {
         await publishProfileInfo(client, active, activeCfg, e2eSecret);
         setSyncFinishedPhase(active.profileId, activeCfg);
         if (!silent) showToast("Already up to date (0 changes to upload)");
@@ -1347,7 +1489,7 @@ export function createSyncManager(ctx) {
       const canUseDelta =
         !forceSnapshot &&
         hasExistingSnapshot &&
-        !hadRemovals &&
+        !requiresCompaction &&
         changedOps.length > 0 &&
         changedOps.length < DELTA_COMPACTION_OPS_THRESHOLD &&
         existingOpFiles.length < DELTA_COMPACTION_FILE_THRESHOLD;

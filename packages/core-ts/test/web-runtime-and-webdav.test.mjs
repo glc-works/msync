@@ -1195,6 +1195,59 @@ test("Wave 1A: saveProfileSyncOpSignatures survives localStorage QuotaExceededEr
   }
 });
 
+test("Wave 3: computeDeltaOpsWithTombstones emits delta tombstones for unfavorite, category, repo, and tracker removals", async () => {
+  const { computeDeltaOpsWithTombstones } = await import("../../../apps/web/src/modules/syncManager.mjs");
+  const buildOpKeyAndSig = (op) => {
+    if (op.type === "MANGA_FAVORITE") {
+      return { key: `MANGA_FAVORITE|${op.manga.source}|${op.manga.url}`, sig: JSON.stringify(op) };
+    }
+    if (op.type === "CATEGORY_UPSERT") {
+      return { key: `CATEGORY_UPSERT|${op.categoryName}`, sig: JSON.stringify(op) };
+    }
+    return { key: `${op.type}|${op.opId}`, sig: JSON.stringify(op) };
+  };
+
+  const keptFav = { type: "MANGA_FAVORITE", manga: { source: 1, url: "/m/keep" }, favorite: true };
+  const prevSigs = {
+    "MANGA_FAVORITE|1|/m/keep": JSON.stringify(keptFav),
+    "MANGA_FAVORITE|2|/m/unfav": "old-sig-unfav",
+    "MANGA_CATEGORIES|2|/m/unfav": "old-sig-cats-unfav",
+    "MANGA_CATEGORIES|1|/m/keep": "old-sig-cats-cleared",
+    "CATEGORY_UPSERT|Action": "old-sig-cat",
+    "PORTABLE_REPO_UPSERT|https://repo.example/index.json": "old-sig-repo",
+    "TRACK_UPSERT|1|/m/keep|2": "old-sig-track",
+  };
+
+  const res = computeDeltaOpsWithTombstones({
+    ops: [keptFav],
+    prevSigs,
+    buildOpKeyAndSig,
+    deviceId: "web-dev-1",
+    nowMs: 1_800_000_000_000,
+  });
+
+  assert.equal(res.requiresCompaction, false);
+  assert.equal(res.removedCount, 6);
+  const byType = new Map(res.changedOps.map((op) => [op.type, op]));
+  assert.equal(byType.get("MANGA_FAVORITE")?.favorite, false);
+  assert.equal(byType.get("MANGA_FAVORITE")?.manga?.url, "/m/unfav");
+  assert.deepEqual(byType.get("MANGA_CATEGORIES")?.categoryNames, []);
+  assert.equal(byType.get("MANGA_CATEGORIES")?.manga?.url, "/m/keep");
+  assert.equal(byType.get("CATEGORY_DELETE")?.categoryName, "Action");
+  assert.equal(byType.get("PORTABLE_REPO_DELETE")?.portableRepoUrl, "https://repo.example/index.json");
+  assert.equal(byType.get("TRACK_DELETE")?.trackerId, 2);
+
+  // Unknown removed keys fall back safely to full compaction
+  const unknownRes = computeDeltaOpsWithTombstones({
+    ops: [keptFav],
+    prevSigs: { ...prevSigs, "HISTORY_UPSERT|1|/m/keep|/ch/1": "old-hist" },
+    buildOpKeyAndSig,
+    deviceId: "web-dev-1",
+    nowMs: 1_800_000_000_000,
+  });
+  assert.equal(unknownRes.requiresCompaction, true);
+});
+
 
 
 
